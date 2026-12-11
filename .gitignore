@@ -42,3 +42,11 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Private v2 workspace and test/build caches
+/data/
+*.sqlite3-*
+*.tsbuildinfo
+.pytest_cache/
+.ruff_cache/
+.coverage

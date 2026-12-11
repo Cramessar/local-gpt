@@ -1,0 +1,58 @@
+name: Validate LocalGPT
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/**']
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest backend/tests -q
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:demo
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose build
+      - run: docker compose up -d --wait --wait-timeout 90
+      - name: Check the UI and same-origin API proxy
+        run: |
+          curl --retry 15 --retry-connrefused --retry-delay 2 --fail http://127.0.0.1:5173/ -o /dev/null
+          curl --fail http://127.0.0.1:5173/api/service/health
+          curl --fail -X POST http://127.0.0.1:5173/api/service/v1/sample
+          curl --fail http://127.0.0.1:5173/api/service/v1/workspaces
+      - if: always()
+        run: docker compose logs --tail 80
+      - if: always()
+        run: docker compose down

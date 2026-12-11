@@ -1,143 +1,96 @@
-# 💻 Local GPT
+# LocalGPT · Evidence workspace
 
-Local-first AI assistant with full document RAG, offline LLM chat, system monitoring, and Dockerized deployment.
+**Find the answer. Keep the evidence.**
 
----
+A private research and troubleshooting workspace for people who need to explain a finding, not just receive a fluent answer. Organize runbooks and documents, investigate a question with a local model, inspect the exact passages behind its citations, and export a reviewable record.
 
-## ✅ What’s Working
+Built by [Chris Ramessar](https://cramessar.github.io). The December 2026 redesign focuses on evidence, failure transparency, and product quality. [Read the review](docs/DECEMBER_2026_REVIEW.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Five-minute demo](docs/DEMO.md) · [Migration from v1](docs/MIGRATION.md).
 
-| Feature | Status | Notes |
-|---------|--------|--------|
-| ✅ Local Chat (vLLM / Ollama) | Fully working | Supports openai-compatible models via vLLM & Ollama models locally |
-| ✅ Docs Upload + RAG | Fully working | PDF/DOCX/TXT uploaded, chunked, stored in ChromaDB, and queried in chat |
-| ✅ Toolserver API | Fully working | `/rag/upload`, `/rag/list`, `/tool (rag_query)`, etc. |
-| ✅ Resource Monitoring | Fully working | GPU/CPU/RAM shown in UI using psutil + NVML |
-| ✅ Dockerized Setup | Fully working | One command brings up entire stack |
-| ⚙️ PDF Text Extraction | Working | Uses `pdfplumber` & `PyMuPDF` |
-| ⚙️ Embeddings | Working | ONNX MiniLM L6-V2 or SentenceTransformer fallback |
-| ⚙️ ChromaDB Vector Store | Working | Persistent at `/data/chroma_v2` |
-| 🛠 RAG in Chat | Working | Injects context as system messages when enabled |
+## What it does
 
----
+- **Investigate:** stream answers from Ollama or an OpenAI-compatible runtime; choose a research answer, troubleshooting brief, or decision memo; stop generation; inspect source passages; reopen saved runs; export Markdown with evidence.
+- **Knowledge:** separate document collections into workspaces; extract PDF, DOCX, text, Markdown, CSV, JSON and logs; deduplicate content; archive stale guidance; delete indexed passages; add optional embeddings.
+- **Quality lab:** test whether questions retrieve expected documents, including a negative case that should return no evidence. Run your own checks and export the results. These are retrieval checks, **not model accuracy scores**.
+- **Runtime:** discover installed models, see provider readiness and actual reported usage. No fabricated GPU performance, automatic provider switches, or hidden cloud inference.
+- **Interactive demo:** the same UI can be exported as a static site. Retrieval and text uploads work in the browser; guided responses are explicitly labeled samples. Other questions show extracts. No model is run in this mode.
 
-## 📂 Updated Project Structure
-```
-local-gpt/
-├── docker-compose.yml
-├── Dockerfile
-├── README.md
-│
-├── backend/ # FastAPI Toolserver
-│ ├── app.py # FastAPI entry
-│ ├── tool_router.py # /tool → rag_query, rag_recent, etc.
-│ ├── rag_routes.py # /rag/upload, /rag/list
-│ ├── vectorstore.py # ChromaDB logic (add/query)
-│ ├── file_extract.py # PDF/DOCX parsing
-│ ├── tools/
-│ │ ├── init.py
-│ │ ├── rag.py # rag_upsert implementation
-│ │ ├── system.py # System tool example
-│ └── requirements.txt
-│
-├── web/ (or frontend/) # Next.js UI
-│ ├── next.config.js
-│ ├── package.json
-│ ├── pages/
-│ │ ├── index.tsx # Main chat UI + RAG sidebar
-│ │ ├── api/chat.ts # Handles RAG + chat -> vLLM/Ollama
-│ ├── components/
-│ │ ├── ChatWindow.tsx
-│ │ ├── DocsRagPanel.tsx # Upload + index docs UI
-│ │ ├── ResourcePanel.tsx # CPU/GPU monitor
-│ └── lib/
-│ ├── llm.ts # callOpenAI / callOllama client
-│ ├── toolserver.ts # helper for hitting /tool
-│
-└── data/ (Docker volume)
-├── files/ # Uploaded docs
-└── chroma_v2/ # Vector DB
-```
+## Start locally
 
-
----
-
-## 🚀 Run with Docker
+Prerequisites: Docker with Compose, and an installed Ollama model if you want generated answers. The UI, document library and retrieval checks work without a GPU or model. No weights are automatically downloaded.
 
 ```bash
+git clone https://github.com/Cramessar/local-gpt.git
+cd local-gpt
 docker compose up --build
 ```
-Frontend → http://localhost:3000
 
-Toolserver → http://localhost:8000
+Open **http://localhost:5173**. Choose **Load sample investigation**, then inspect **Runtime**. By default the API connects to Ollama on the host at `http://host.docker.internal:11434`. If your host runtime only listens on loopback, configure it for Docker host access or use the optional container below. Keep its port restricted to your machine and Docker network.
 
-Uploaded files → saved in Docker volume /data/files
+The application UI binds to `127.0.0.1`; the API is internal to Compose. `LOCALGPT_API_KEY` is an optional shared API key between the web server and API, **not user authentication**. This release is intended for one trusted user on a local machine. Do not expose it to a shared network without an authentication and access-control design.
 
----
+### Optional Ollama container
 
-| Step | What Happens |
-|------|---------------|
-| 1️⃣ Upload | PDF / DOCX / TXT in sidebar |
-| 2️⃣ Process | Toolserver extracts → chunks → embeds → stores in ChromaDB |
-| 3️⃣ Enable RAG | Toggle **Use docs (RAG)** in the chat UI |
-| 4️⃣ Query | API calls `POST /tool (rag_query)` and retrieves top-k chunks |
-| 5️⃣ LLM Answer | Chunks are injected as context → local LLM answers using your content |
+Copy `.env.example` to `.env` and set `OLLAMA_URL=http://ollama:11434`.
 
-
----
-🧠 Example RAG Prompt
-After uploading Software_Engineer.pdf:
-
-```pgsql
-
-Using Software_Engineer.pdf in collection default,
-summarize the Summary section and suggest improvements.
-```
-Or a tool-style prompt:
-```
-"Use the docs I uploaded to answer:
-What programming languages are mentioned in my resume?"
-```
----
-
-```mermaid
-sequenceDiagram
-  participant User
-  participant UI
-  participant API
-  participant VS as ChromaDB
-  participant LLM
-
-  User->>UI: Ask question (Use docs ON)
-  UI->>API: POST /tool { name: rag_query }
-  API->>VS: Query top-k embeddings
-  VS-->>API: Return chunks
-  API->>LLM: Chat completion with context
-  LLM-->>API: Answer
-  API-->>UI: Response
-
+```bash
+docker compose --profile ollama up --build -d
+# Substitute an appropriate model you have chosen for your hardware.
+docker compose exec ollama ollama pull <model-name>
 ```
 
----
+For NVIDIA acceleration with the Container Toolkit installed:
 
-### 🚀 Stretch Goals (Future Magic ✨)
+```bash
+docker compose -f docker-compose.yml -f compose.gpu.yml --profile ollama up --build -d
+```
 
-| Idea | Why it’s awesome |
-|------|--------------------|
-| 🌐 **Remote / Web Access** | Host LocalGPT on a server or LAN and access it from any browser or device. |
-| 🤖 **Local Function Calling Tools** | Let the AI run local tools: search files, extract chunks, open PDFs, run shell commands (secure sandbox). |
-| 📊 **RAG Analytics Dashboard** | Track embeddings DB size, query latency, chunk retrieval accuracy, GPU/CPU performance. |
-| 🗂 **Multiple RAG Collections / Workspaces** | Separate documents by project, user, or team — isolate knowledge bases for cleaner context. |
-| 📝 **In-App Document Viewer** | Preview stored chunks, pages, metadata, and delete or re-index individual files easily. |
-| 🧠 **Hybrid Search (Semantic + Keyword)** | Boost precision by combining vector similarity + keyword filtering for better document answers. |
-| 📡 **API Endpoints for External Apps** | Expose `/chat`, `/rag/query`, `/upload` so other apps or scripts can use LocalGPT as an API. |
-| 🎯 **Relevance Scoring & Feedback Loop** | Let users upvote/downvote answers and use that to improve ranking over time. |
+Select the discovered model in the investigation composer. The default optional image is Ollama `0.40.21`, the stable release observed in the December 11 review; override `OLLAMA_IMAGE` deliberately when updating. See [Ollama Docker guidance](https://docs.ollama.com/docker).
 
+### Compatible runtimes and embeddings
 
----
+Set `OPENAI_BASE_URL` to a local OpenAI-compatible base URL, including `/v1` when required, and `OPENAI_API_KEY` if required. Restart the API and refresh Runtime. vLLM and LM Studio are examples; their protocol adapters are tested with fixtures, not certified against every runtime or model. A model endpoint outside your machine receives the context you send to it. Privacy depends on the server configuration.
 
-📄 License
-MIT — free to modify, share, and build on.
+Set `EMBED_MODEL` to an already installed Ollama embedding model for hybrid retrieval. New uploads are embedded in batches. Use the Reindex action on existing documents. Changing this setting does not rewrite old vectors automatically. Embedding failure produces a visible warning and uses lexical retrieval; generation failure never silently changes providers. No embedding model is bundled.
 
-Fueled by GFuel, peppermint candies, and questionable sleep cycles — Crafted by Christopher Ramessar
+## Development and checks
 
-Because boredom needed a hobby.
+Python 3.12+ and Node 24 are used for validation. In one terminal:
+
+```bash
+python -m venv .venv
+# Activate the environment using your platform's normal command.
+pip install -r backend/requirements-dev.txt
+# Native development: point to the host runtime, not Docker's host alias.
+# Bash: export OLLAMA_URL=http://127.0.0.1:11434
+# PowerShell: $env:OLLAMA_URL='http://127.0.0.1:11434'
+python -m uvicorn app:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+In another terminal:
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+Run validation from the repository root:
+
+```bash
+python -m pytest backend/tests -q
+cd web
+npm run typecheck
+npm test
+npm run build
+npm run build:demo
+```
+
+The static demo is written to `web/out`. Serve that directory with a static host. The regular production build must run again before `npm start` after building the demo. Never pass provider keys with a `NEXT_PUBLIC_` prefix. The demo has no API route or model connection; documents and runs are stored in this browser's local storage.
+
+GitHub Actions runs Python tests on 3.12 and 3.14, frontend tests and both builds on Node 24, plus a Docker boot and same-origin API smoke test. The tests use deterministic provider fixtures: **successful protocol tests are not evidence of real-model quality or latency**. Use the [local model acceptance checklist](docs/DEMO.md#live-model-acceptance) before presenting live inference.
+
+## Boundaries
+
+No OCR, image understanding, web browsing, MCP execution, autonomous remediation, multi-user login, or encryption-at-rest is provided. Source text is untrusted data; prompt instructions reduce accidental obedience but do not eliminate prompt injection. The model has no execution tools. Citation validation only checks that IDs resolve to retrieved passages; people still need to verify claims.
+
+This is a deliberate first release of the evidence workflow. [The roadmap](docs/ROADMAP.md) defines measurable next iterations rather than advertising unfinished capabilities.

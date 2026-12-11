@@ -428,7 +428,12 @@ export default function Home() {
             onClick={() => setSidebar(false)}
           />
         )}
-        <aside className={"sidebar " + (sidebar ? "open" : "")}>
+        <aside
+          className={"sidebar " + (sidebar ? "open" : "")}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setSidebar(false);
+          }}
+        >
           <button className="brand" onClick={() => navigate("investigate")}>
             <Mark />
             <span>
@@ -539,6 +544,7 @@ export default function Home() {
               <button
                 className="icon-button mobile-menu"
                 aria-label="Open navigation"
+                aria-expanded={sidebar}
                 onClick={() => setSidebar(true)}
               >
                 <Menu size={20} />

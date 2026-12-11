@@ -2353,3 +2353,12 @@ main {
 .quality-note p {
   font-size: 0.875rem;
 }
+
+@media (max-width: 760px) {
+  .sidebar {
+    visibility: hidden;
+  }
+  .sidebar.open {
+    visibility: visible;
+  }
+}

@@ -12,8 +12,8 @@ jobs:
       matrix:
         python: ['3.12', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -28,8 +28,8 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           cache: npm
@@ -42,16 +42,18 @@ jobs:
   containers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: docker compose config --quiet
       - run: docker compose build
       - run: docker compose up -d --wait --wait-timeout 90
       - name: Check the UI and same-origin API proxy
         run: |
-          curl --retry 15 --retry-connrefused --retry-delay 2 --fail http://127.0.0.1:5173/ -o /dev/null
+          curl --retry 15 --retry-all-errors --retry-delay 2 --fail http://127.0.0.1:5173/ -o /dev/null
           curl --fail http://127.0.0.1:5173/api/service/health
           curl --fail -X POST http://127.0.0.1:5173/api/service/v1/sample
           curl --fail http://127.0.0.1:5173/api/service/v1/workspaces
+          curl --fail -H 'Content-Type: application/json' --data '{"workspace_id":"operations","question":"accounts missing scope"}' http://127.0.0.1:5173/api/service/v1/search | python -c 'import json,sys; data=json.load(sys.stdin); assert any(s["document_id"]=="accounts-contract" for s in data["sources"])'
+          curl --fail -H 'Content-Type: application/json' --data '{"workspace_id":"operations","question":"production database password","model":"no-model-needed"}' http://127.0.0.1:5173/api/service/v1/chat | python -c 'import json,sys; events=[json.loads(line[6:]) for line in sys.stdin if line.startswith("data: ")]; assert events[-1]["run"]["status"]=="no_evidence"' 
       - if: always()
         run: docker compose logs --tail 80
       - if: always()

@@ -572,7 +572,7 @@ export default function Home() {
                 <span>
                   {item.conversation_title || item.question}
                   <small>
-                    {item.parent_run_id ? "Branch" : "Started"} ·{" "}
+                    {item.parent_run_id ? "Updated" : "Started"} ·{" "}
                     {new Date(item.created_at).toLocaleString(undefined, {
                       month: "short",
                       day: "numeric",

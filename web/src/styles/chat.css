@@ -49,7 +49,7 @@
 }
 .no-messages .chat-scroll {
   display: flex;
-  align-items: center;
+  align-items: safe center;
 }
 .no-messages .chat-content {
   width: 100%;

@@ -376,6 +376,21 @@ class Store:
             raise KeyError("Investigation not found")
         return json.loads(row["payload"])
 
+    def thread(self, workspace, id):
+        """Follow immutable parent links inside one workspace, oldest first."""
+        result = []
+        seen = set()
+        while id:
+            if id in seen or len(result) >= 50:
+                raise ValueError(
+                    "Conversation exceeds the 50-turn limit. Start a new chat."
+                )
+            seen.add(id)
+            item = self.run(workspace, id)
+            result.append(item)
+            id = item.get("parent_run_id")
+        return list(reversed(result))
+
     def seed(self, data):
         existing = {w["id"] for w in self.workspaces()}
         for workspace in data["workspaces"]:

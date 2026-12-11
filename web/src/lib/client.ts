@@ -265,6 +265,7 @@ export async function generate(
     mode: string;
     format: string;
     document_ids: string[];
+    parent_run_id?: string | null;
   },
   onEvent: (event: any) => void,
   signal: AbortSignal,
@@ -278,11 +279,31 @@ export async function generate(
     });
     return readEvents(response, onEvent, signal);
   }
+  const ancestors = input.parent_run_id
+    ? await thread(input.workspace_id, input.parent_run_id)
+    : [];
+  if (ancestors.length >= 50)
+    throw new Error("Conversation reached 50 turns. Start a new chat.");
+  if (
+    ancestors.length &&
+    !["complete", "no_evidence"].includes(ancestors.at(-1)!.status)
+  )
+    throw new Error("Retry the incomplete answer before continuing.");
+  const retrievalQuery =
+    ancestors.length &&
+    /\b(it|that|this|those|them|they|its|instead|what about|summarize)\b/i.test(
+      input.question,
+    )
+      ? [
+          input.question.slice(0, 4900),
+          ...ancestors.slice(-3).map((item) => item.question.slice(0, 1000)),
+        ].join("\n")
+      : input.question;
   const started = performance.now(),
     docs = await documents(input.workspace_id);
   let sources = (
     input.mode === "evidence"
-      ? retrieve(docs, input.question, 6, input.document_ids)
+      ? retrieve(docs, retrievalQuery, 6, input.document_ids)
       : []
   ) as Source[];
   const example = sample.questions.find(
@@ -329,6 +350,9 @@ export async function generate(
     id: crypto.randomUUID(),
     ...input,
     created_at: new Date().toISOString(),
+    conversation_title: ancestors[0]?.question || input.question,
+    context_turns: Math.min(ancestors.length, 6),
+    retrieval_query: retrievalQuery,
     provider: "demo",
     model: scripted ? "Sample response" : "Extractive preview",
     sources,
@@ -361,4 +385,23 @@ export async function generate(
   state().runs.push(run);
   persist();
   onEvent({ type: "done", run });
+}
+
+export async function thread(workspace: string, id: string): Promise<Run[]> {
+  if (!DEMO)
+    return (await request(`v1/workspaces/${workspace}/runs/${id}/thread`)).runs;
+  const result: Run[] = [],
+    seen = new Set<string>();
+  while (id) {
+    if (seen.has(id) || result.length >= 50)
+      throw new Error("Conversation exceeds the 50-turn limit.");
+    seen.add(id);
+    const item = state().runs.find(
+      (r) => r.workspace_id === workspace && r.id === id,
+    );
+    if (!item) throw new Error("Conversation not found in this workspace.");
+    result.push(item);
+    id = item.parent_run_id || "";
+  }
+  return result.reverse();
 }

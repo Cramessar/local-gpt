@@ -4,11 +4,12 @@
 
 A private research and troubleshooting workspace for people who need to explain a finding, not just receive a fluent answer. Organize runbooks and documents, investigate a question with a local model, inspect the exact passages behind its citations, and export a reviewable record.
 
-Built by [Chris Ramessar](https://cramessar.github.io). The December 2026 redesign focuses on evidence, failure transparency, and product quality. [Read the review](docs/DECEMBER_2026_REVIEW.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Five-minute demo](docs/DEMO.md) · [Migration from v1](docs/MIGRATION.md).
+Built by [Chris Ramessar](https://cramessar.github.io). The December 2026 redesign focuses on evidence, failure transparency, and product quality. The conversation update adds a calmer chat interface and persistent follow-ups. [Conversation design and next steps](docs/CONVERSATION_DESIGN.md). [Read the review](docs/DECEMBER_2026_REVIEW.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Five-minute demo](docs/DEMO.md) · [Migration from v1](docs/MIGRATION.md).
 
 ## What it does
 
-- **Investigate:** stream answers from Ollama or an OpenAI-compatible runtime; choose a research answer, troubleshooting brief, or decision memo; stop generation; inspect source passages; reopen saved runs; export Markdown with evidence.
+- **Conversations:** continue a research thread, search recent conversations, edit or retry a message as a new branch, and reopen the complete thread. A persistent composer keeps attachments, source selection, model and response preferences in reach.
+- **Evidence:** stream answers from Ollama or an OpenAI-compatible runtime; inspect each answer’s source passages in an optional drawer; choose a research answer, troubleshooting brief, or decision memo; stop generation; export Markdown with evidence.
 - **Knowledge:** separate document collections into workspaces; extract PDF, DOCX, text, Markdown, CSV, JSON and logs; deduplicate content; archive stale guidance; delete indexed passages; add optional embeddings.
 - **Quality lab:** test whether questions retrieve expected documents, including a negative case that should return no evidence. Run your own checks and export the results. These are retrieval checks, **not model accuracy scores**.
 - **Runtime:** discover installed models, see provider readiness and actual reported usage. No fabricated GPU performance, automatic provider switches, or hidden cloud inference.
@@ -44,7 +45,7 @@ For NVIDIA acceleration with the Container Toolkit installed:
 docker compose -f docker-compose.yml -f compose.gpu.yml --profile ollama up --build -d
 ```
 
-Select the discovered model in the investigation composer. The default optional image is Ollama `0.40.21`, the stable release observed in the December 11 review; override `OLLAMA_IMAGE` deliberately when updating. See [Ollama Docker guidance](https://docs.ollama.com/docker).
+Select the discovered model in the chat composer. The default optional image is Ollama `0.40.21`, the stable release observed in the December 11 review; override `OLLAMA_IMAGE` deliberately when updating. See [Ollama Docker guidance](https://docs.ollama.com/docker).
 
 ### Compatible runtimes and embeddings
 

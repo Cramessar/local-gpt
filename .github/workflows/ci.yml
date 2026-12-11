@@ -54,6 +54,26 @@ jobs:
           curl --fail http://127.0.0.1:5173/api/service/v1/workspaces
           curl --fail -H 'Content-Type: application/json' --data '{"workspace_id":"operations","question":"accounts missing scope"}' http://127.0.0.1:5173/api/service/v1/search | python -c 'import json,sys; data=json.load(sys.stdin); assert any(s["document_id"]=="accounts-contract" for s in data["sources"])'
           curl --fail -H 'Content-Type: application/json' --data '{"workspace_id":"operations","question":"production database password","model":"no-model-needed"}' http://127.0.0.1:5173/api/service/v1/chat | python -c 'import json,sys; events=[json.loads(line[6:]) for line in sys.stdin if line.startswith("data: ")]; assert events[-1]["run"]["status"]=="no_evidence"'
+      - name: Continue and reopen a conversation through the deployed proxy
+        run: |
+          python - <<'PYTHON'
+          import json
+          from urllib.request import Request, urlopen
+          base = "http://127.0.0.1:5173/api/service/v1"
+          with urlopen(base + "/workspaces/operations/runs") as response:
+              parent = json.load(response)["runs"][0]
+          request = Request(base + "/chat", data=json.dumps({
+              "workspace_id": "operations", "question": "production database password",
+              "model": "no-model-needed", "parent_run_id": parent["id"]
+          }).encode(), headers={"Content-Type": "application/json"})
+          with urlopen(request) as response:
+              events = [json.loads(line[6:]) for line in response.read().decode().splitlines() if line.startswith("data: ")]
+          child = events[-1]["run"]
+          assert child["status"] == "no_evidence" and child["context_turns"] == 1
+          with urlopen(base + "/workspaces/operations/runs/" + child["id"] + "/thread") as response:
+              turns = json.load(response)["runs"]
+          assert [turn["id"] for turn in turns] == [parent["id"], child["id"]]
+          PYTHON
       - if: always()
         run: docker compose logs --tail 80
       - if: always()

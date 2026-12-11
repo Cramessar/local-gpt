@@ -1,17 +1,13 @@
 import Head from "next/head";
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import ChatWorkspace from "../components/ChatWorkspace";
 import {
   ArrowDownToLine,
-  Send,
   Archive,
   BookOpen,
   Check,
-  CheckCheck,
   ChevronDown,
   ChevronRight,
-  Clipboard,
   FileText,
   FlaskConical,
   FolderPlus,
@@ -25,7 +21,6 @@ import {
   Server,
   Settings2,
   ShieldCheck,
-  Square,
   Terminal,
   Trash2,
   Upload,
@@ -37,7 +32,6 @@ import { exportRun } from "../lib/evidence.mjs";
 import type {
   Workspace,
   DocumentRecord,
-  Source,
   Run,
   Runtime,
   Check as RetrievalCheck,
@@ -46,7 +40,7 @@ import type {
 
 type View = "investigate" | "knowledge" | "quality" | "runtime";
 const navigation = [
-  { id: "investigate", label: "Investigate", icon: MessageSquare },
+  { id: "investigate", label: "Chat", icon: MessageSquare },
   { id: "knowledge", label: "Knowledge", icon: BookOpen },
   { id: "quality", label: "Quality lab", icon: FlaskConical },
   { id: "runtime", label: "Runtime", icon: Server },
@@ -106,8 +100,12 @@ export default function Home() {
     [provider, setProvider] = useState(api.DEMO ? "demo" : "ollama"),
     [model, setModel] = useState(api.DEMO ? "Sample response" : ""),
     [selected, setSelected] = useState<string[]>([]),
-    [showScope, setShowScope] = useState(false);
-  const [run, setRun] = useState<Run | null>(null),
+    [navCollapsed, setNavCollapsed] = useState(false),
+    [conversationQuery, setConversationQuery] = useState("");
+  const [thread, setThread] = useState<Run[]>([]),
+    [evidenceOpen, setEvidenceOpen] = useState(false),
+    [evidenceId, setEvidenceId] = useState<string | null>(null),
+    [run, setRun] = useState<Run | null>(null),
     [busy, setBusy] = useState(false),
     [stage, setStage] = useState(""),
     [activeSource, setActiveSource] = useState<string | null>(null),
@@ -123,8 +121,6 @@ export default function Home() {
     [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const controller = useRef<AbortController | null>(null),
     uploadRef = useRef<HTMLInputElement>(null),
-    questionRef = useRef<HTMLTextAreaElement>(null),
-    sourceRef = useRef<HTMLElement>(null),
     generation = useRef(0),
     workspaceChecks = useRef<Record<string, RetrievalCheck[]>>({});
   function updateChecks(next: RetrievalCheck[]) {
@@ -193,6 +189,9 @@ export default function Home() {
     controller.current?.abort();
     setBusy(false);
     setRun(null);
+    setThread([]);
+    setEvidenceId(null);
+    setEvidenceOpen(false);
     setQuestion("");
     setSelected([]);
     setActiveSource(null);
@@ -200,6 +199,7 @@ export default function Home() {
     setEvaluation(null);
     setDocs([]);
     setSaved([]);
+    setConversationQuery("");
     setChecks(
       workspaceChecks.current[workspace] ||
         api
@@ -265,12 +265,15 @@ export default function Home() {
     setNotice("");
   }
   function newInvestigation() {
-    if (busy) return;
+    if (busy || working) return;
     setRun(null);
+    setThread([]);
+    setEvidenceId(null);
+    setEvidenceOpen(false);
     setQuestion("");
     setActiveSource(null);
     navigate("investigate");
-    setTimeout(() => questionRef.current?.focus(), 0);
+    setTimeout(() => document.getElementById("chat-question")?.focus(), 0);
   }
   async function action(work: () => Promise<void>) {
     setError("");
@@ -283,8 +286,56 @@ export default function Home() {
       setWorking(false);
     }
   }
-  async function start(query = question) {
-    if (busy || !query.trim() || !workspace) return;
+  const messages = [...thread, ...(run ? [run] : [])];
+  const evidenceRun =
+    messages.find((item) => item.id === evidenceId) ||
+    run ||
+    thread.at(-1) ||
+    null;
+  const parents = new Set(saved.map((item) => item.parent_run_id));
+  const conversations = saved.filter((item) => !parents.has(item.id));
+  const filteredConversations = conversations.filter((item) =>
+    `${item.conversation_title || item.question} ${item.question}`
+      .toLowerCase()
+      .includes(conversationQuery.toLowerCase()),
+  );
+  async function openConversation(item: Run) {
+    if (busy || working) return;
+    await action(async () => {
+      const turns = await api.thread(workspace, item.id);
+      setThread(turns.slice(0, -1));
+      setRun(turns.at(-1) || null);
+      setQuestion("");
+      setEvidenceId(item.id);
+      setActiveSource(item.sources[0]?.citation || null);
+      navigate("investigate");
+    });
+  }
+  function editMessage(index: number) {
+    setQuestion(messages[index].question);
+    setThread(messages.slice(0, index));
+    setRun(null);
+    setEvidenceId(null);
+    setEvidenceOpen(false);
+    setNotice(
+      "Your edit starts a new branch. The original stays in recent conversations.",
+    );
+  }
+  async function start(query = question, history = messages) {
+    if (busy || working || !query.trim() || !workspace) return;
+    if (history.length >= 50) {
+      setError(
+        "This conversation has reached 50 turns. Start a new chat to continue.",
+      );
+      return;
+    }
+    if (
+      history.length &&
+      !["complete", "no_evidence"].includes(history.at(-1)!.status)
+    ) {
+      setError("Retry or edit the incomplete answer before continuing.");
+      return;
+    }
     if (!api.DEMO && !model) {
       setError(
         "Connect a model in Runtime before generating an answer. You can still upload documents and test retrieval.",
@@ -297,10 +348,13 @@ export default function Home() {
     setBusy(true);
     setError("");
     setNotice("");
+    setThread(history);
     setRun(null);
+    setEvidenceId(null);
     setActiveSource(null);
     setStage("Retrieving evidence");
-    setQuestion(query);
+    setQuestion("");
+    let receivedEvidence = false;
     setView("investigate");
     try {
       await api.generate(
@@ -312,10 +366,12 @@ export default function Home() {
           mode,
           format,
           document_ids: selected,
+          parent_run_id: history.at(-1)?.id || null,
         },
         (event) => {
           if (epoch !== generation.current) return;
           if (event.type === "evidence") {
+            receivedEvidence = true;
             setRun({ ...event, answer: "", status: "running" });
             setActiveSource(event.sources[0]?.citation || null);
           }
@@ -339,6 +395,7 @@ export default function Home() {
       );
     } catch (e) {
       if (epoch === generation.current) {
+        if (!receivedEvidence) setQuestion(query);
         if (e instanceof Error && e.name === "AbortError") {
           setRun((previous) =>
             previous
@@ -369,10 +426,10 @@ export default function Home() {
       }
     }
   }
-  function chooseSource(citation: string) {
-    setActiveSource(citation);
-    if (window.innerWidth < 1100)
-      sourceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  function chooseSource(item: Run, citation?: string) {
+    setEvidenceId(item.id);
+    setActiveSource(citation || item.sources[0]?.citation || null);
+    setEvidenceOpen(true);
   }
   async function uploadFiles(files: FileList | null) {
     if (!files?.length) return;
@@ -400,8 +457,6 @@ export default function Home() {
   function titleOf(id: string) {
     return docs.find((d) => d.id === id)?.title || id;
   }
-  const active = run?.sources.find((s) => s.citation === activeSource),
-    sampleRun = run?.provider === "demo";
   return (
     <>
       <Head>
@@ -420,7 +475,9 @@ export default function Home() {
       <a className="skip-link" href="#main">
         Skip to workspace
       </a>
-      <div className="shell">
+      <div
+        className={`shell ${view === "investigate" ? "chat-view" : ""} ${navCollapsed ? "nav-collapsed" : ""}`}
+      >
         {sidebar && (
           <button
             className="scrim"
@@ -462,11 +519,11 @@ export default function Home() {
           </div>
           <button
             className="new-investigation"
-            disabled={busy || !workspace}
+            disabled={busy || working || !workspace}
             onClick={newInvestigation}
           >
             <Plus size={17} />
-            New investigation
+            New chat
           </button>
           <nav aria-label="Main navigation">
             {navigation.map((item) => (
@@ -488,28 +545,51 @@ export default function Home() {
             ))}
           </nav>
           <div className="saved-heading">
-            <span className="eyebrow">RECENT INVESTIGATIONS</span>
-            <span>{saved.length}</span>
+            <span className="eyebrow">CONVERSATIONS</span>
+            <span>{conversations.length}</span>
           </div>
+          {!!saved.length && (
+            <label className="conversation-search">
+              <Search size={14} />
+              <input
+                aria-label="Search conversations"
+                placeholder="Search conversations"
+                value={conversationQuery}
+                onChange={(e) => setConversationQuery(e.target.value)}
+              />
+            </label>
+          )}
           <div className="saved-list">
-            {saved.slice(0, 7).map((item) => (
+            {filteredConversations.map((item) => (
               <button
                 key={item.id}
-                disabled={busy}
+                disabled={busy || working}
                 title={item.question}
                 className={run?.id === item.id ? "active" : ""}
-                onClick={() => {
-                  setRun(item);
-                  setQuestion(item.question);
-                  setActiveSource(item.sources[0]?.citation || null);
-                  navigate("investigate");
-                }}
+                onClick={() => openConversation(item)}
               >
                 <MessageSquare size={14} />
-                <span>{item.question}</span>
+                <span>
+                  {item.conversation_title || item.question}
+                  <small>
+                    {item.parent_run_id ? "Branch" : "Started"} ·{" "}
+                    {new Date(item.created_at).toLocaleString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                  </small>
+                </span>
               </button>
             ))}
-            {!saved.length && <p>Your investigations will be saved here.</p>}
+            {!conversations.length && (
+              <p>Your conversations will appear here.</p>
+            )}
+            {!!conversations.length && !filteredConversations.length && (
+              <p>No matching conversations.</p>
+            )}
           </div>
           <div className="sidebar-bottom">
             <div className="private-note">
@@ -525,7 +605,11 @@ export default function Home() {
                 </small>
               </div>
             </div>
-            <button className="subtle" onClick={() => setNewSpace(true)}>
+            <button
+              className="subtle"
+              disabled={busy || working}
+              onClick={() => setNewSpace(true)}
+            >
               <FolderPlus size={16} />
               Create workspace
             </button>
@@ -542,6 +626,16 @@ export default function Home() {
           <header className="topbar">
             <div className="breadcrumb">
               <button
+                className="icon-button desktop-menu"
+                aria-label={
+                  navCollapsed ? "Expand navigation" : "Collapse navigation"
+                }
+                aria-expanded={!navCollapsed}
+                onClick={() => setNavCollapsed(!navCollapsed)}
+              >
+                <Menu size={20} />
+              </button>
+              <button
                 className="icon-button mobile-menu"
                 aria-label="Open navigation"
                 aria-expanded={sidebar}
@@ -556,7 +650,16 @@ export default function Home() {
             <div className="top-status">
               <span className="status-dot" />
               {api.DEMO ? "Interactive preview" : "Local workspace"}
-              <span className="version">v2.0</span>
+              {view === "investigate" && (
+                <button
+                  className="sources-toggle"
+                  aria-expanded={evidenceOpen}
+                  onClick={() => setEvidenceOpen(!evidenceOpen)}
+                >
+                  <BookOpen size={15} />
+                  Sources
+                </button>
+              )}
             </div>
           </header>
           {api.DEMO && (
@@ -630,587 +733,51 @@ export default function Home() {
             ) : (
               <>
                 {view === "investigate" && (
-                  <div className="investigation-layout">
-                    <section className="investigation-main">
-                      {!run ? (
-                        <>
-                          <div className="intro">
-                            <div className="eyebrow accent">
-                              <span />
-                              PRIVATE RESEARCH, WITH A PAPER TRAIL
-                            </div>
-                            <h1>
-                              Find the answer.
-                              <br />
-                              <span>Keep the evidence.</span>
-                            </h1>
-                            <p>
-                              Bring your runbooks, documents, and open
-                              questions.
-                              <br className="desktop-break" /> Turn scattered
-                              knowledge into a finding you can explain.
-                            </p>
-                          </div>
-                          <div className="workspace-summary">
-                            <div className="mini-icon">
-                              <BookOpen size={19} />
-                            </div>
-                            <div>
-                              <strong>
-                                {currentDocs.length} sources ready
-                              </strong>
-                              <span>
-                                {docs.length - currentDocs.length} archived ·
-                                scoped to this workspace
-                              </span>
-                            </div>
-                            <button
-                              onClick={() => navigate("knowledge")}
-                              aria-label="Manage workspace sources"
-                            >
-                              <BookOpen size={18} />
-                            </button>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="run-heading">
-                          <div className="eyebrow accent">
-                            {run.status === "running"
-                              ? "INVESTIGATION IN PROGRESS"
-                              : "SAVED INVESTIGATION"}
-                          </div>
-                          <h1>{run.question}</h1>
-                          <div className="run-meta">
-                            <span
-                              className={
-                                "pill " +
-                                (run.status === "complete" ? "good" : "")
-                              }
-                            >
-                              {run.status === "running"
-                                ? stage
-                                : run.status.replaceAll("_", " ")}
-                            </span>
-                            <span>
-                              {sampleRun
-                                ? "Sample · no model inference"
-                                : run.model}
-                            </span>
-                            <span>{run.sources.length} passages</span>
-                          </div>
-                        </div>
-                      )}
-                      {run && (
-                        <article className="answer-card">
-                          <div className="answer-toolbar">
-                            <span>
-                              <Mark />
-                              {sampleRun
-                                ? run.model === "Sample response"
-                                  ? "Sample investigation"
-                                  : "Extractive preview"
-                                : "LocalGPT findings"}
-                            </span>
-                            <div>
-                              <button
-                                className="icon-button"
-                                title="Copy investigation"
-                                aria-label="Copy investigation"
-                                onClick={() =>
-                                  action(async () => {
-                                    await navigator.clipboard.writeText(
-                                      exportRun(run),
-                                    );
-                                    setNotice(
-                                      "Investigation copied with source evidence.",
-                                    );
-                                  })
-                                }
-                              >
-                                <Clipboard size={16} />
-                              </button>
-                              <button
-                                className="icon-button"
-                                aria-label="Export investigation as Markdown"
-                                title="Export Markdown"
-                                onClick={() =>
-                                  download(
-                                    "localgpt-investigation.md",
-                                    exportRun(run),
-                                  )
-                                }
-                              >
-                                <ArrowDownToLine size={17} />
-                              </button>
-                            </div>
-                          </div>
-                          <div className="markdown">
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                img: () => null,
-                                a: ({ href, children }) =>
-                                  href?.startsWith("#source-") ? (
-                                    <button
-                                      className="citation"
-                                      onClick={() =>
-                                        chooseSource(href.slice(8))
-                                      }
-                                    >
-                                      {children}
-                                    </button>
-                                  ) : (
-                                    <a
-                                      href={href}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    >
-                                      {children}
-                                    </a>
-                                  ),
-                              }}
-                            >
-                              {run.answer.replace(
-                                /\[S(\d+)\]/g,
-                                "[S$1](#source-S$1)",
-                              )}
-                            </ReactMarkdown>
-                            {busy && !run.answer && (
-                              <div className="thinking">
-                                <LoaderCircle size={16} className="spin" />
-                                {stage}…
-                              </div>
-                            )}
-                          </div>
-                          {run.error && (
-                            <div className="inline-warning">{run.error}</div>
-                          )}
-                          {run.warnings?.map((w) => (
-                            <div className="inline-warning" key={w}>
-                              {w}
-                            </div>
-                          ))}
-                          {!busy && run.citations && run.sources.length > 0 && (
-                            <div className="answer-foot">
-                              <CheckCheck size={15} />
-                              <span>
-                                {run.citations.status === "resolved"
-                                  ? "Citation links resolve to retrieved passages."
-                                  : run.citations.status === "unresolved"
-                                    ? "Some citation links do not resolve. Review before using."
-                                    : "No source citations were included. Review the evidence manually."}{" "}
-                                <span className="muted">
-                                  Claim accuracy still needs review.
-                                </span>
-                              </span>
-                            </div>
-                          )}
-                        </article>
-                      )}
-                      <form
-                        className="composer"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          start();
-                        }}
-                      >
-                        <label className="sr-only" htmlFor="question">
-                          Ask a question about this workspace
-                        </label>
-                        <textarea
-                          ref={questionRef}
-                          id="question"
-                          value={question}
-                          disabled={busy}
-                          onChange={(e) => setQuestion(e.target.value)}
-                          placeholder="What would you like to investigate?"
-                          rows={run ? 2 : 3}
-                          maxLength={8000}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                              e.preventDefault();
-                              start();
-                            }
-                          }}
-                        />
-                        <div className="composer-controls">
-                          <div className="composer-options">
-                            <button
-                              type="button"
-                              className={showScope ? "active" : ""}
-                              onClick={() => setShowScope(!showScope)}
-                            >
-                              <Layers3 size={14} />
-                              {selected.length
-                                ? `${selected.length} sources`
-                                : "All sources"}
-                              <ChevronDown size={12} />
-                            </button>
-                            <label>
-                              <span className="sr-only">Answer format</span>
-                              <select
-                                value={format}
-                                onChange={(e) => setFormat(e.target.value)}
-                                disabled={busy}
-                              >
-                                <option value="answer">Research answer</option>
-                                <option value="triage">
-                                  Troubleshooting brief
-                                </option>
-                                <option value="decision">Decision memo</option>
-                              </select>
-                            </label>
-                          </div>
-                          {busy ? (
-                            <button
-                              type="button"
-                              className="stop"
-                              onClick={() => controller.current?.abort()}
-                            >
-                              <Square size={13} fill="currentColor" />
-                              Stop
-                            </button>
-                          ) : (
-                            <button
-                              className="send"
-                              type="submit"
-                              disabled={!question.trim()}
-                              aria-label="Start investigation"
-                            >
-                              <Send size={18} />
-                            </button>
-                          )}
-                        </div>
-                        {showScope && (
-                          <div className="scope-panel">
-                            <p>
-                              Select sources to narrow retrieval. Leave all
-                              unchecked to search every current document.
-                            </p>
-                            {currentDocs.map((d) => (
-                              <label key={d.id}>
-                                <input
-                                  type="checkbox"
-                                  checked={selected.includes(d.id)}
-                                  disabled={busy}
-                                  onChange={(e) =>
-                                    setSelected(
-                                      e.target.checked
-                                        ? [...selected, d.id]
-                                        : selected.filter((id) => id !== d.id),
-                                    )
-                                  }
-                                />
-                                {d.title}
-                              </label>
-                            ))}
-                          </div>
-                        )}
-                      </form>
-                      <div className="composer-footer">
-                        <label>
-                          <ShieldCheck size={13} />
-                          <select
-                            aria-label="Answer grounding"
-                            value={mode}
-                            disabled={busy}
-                            onChange={(e) => setMode(e.target.value)}
-                          >
-                            <option value="evidence">Evidence only</option>
-                            <option value="general">
-                              General chat · no documents
-                            </option>
-                          </select>
-                        </label>
-                        <label>
-                          <span className="sr-only">Model</span>
-                          <select
-                            aria-label="Model"
-                            value={provider + "::" + model}
-                            disabled={api.DEMO || busy}
-                            onChange={(e) => {
-                              const [p, ...rest] = e.target.value.split("::");
-                              setProvider(p);
-                              setModel(rest.join("::"));
-                            }}
-                          >
-                            {!models.length && (
-                              <option value={provider + "::" + model}>
-                                No model connected
-                              </option>
-                            )}
-                            {models.map((m) => (
-                              <option
-                                key={m.provider + "::" + m.id}
-                                value={m.provider + "::" + m.id}
-                              >
-                                {m.id}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                      {!run && (
-                        <div className="starters">
-                          <div className="section-label">
-                            A GOOD PLACE TO START{" "}
-                            <span>Try an investigation</span>
-                          </div>
-                          <div className="starter-grid">
-                            {examples.slice(0, 2).map((q, i) => (
-                              <button
-                                key={q.id}
-                                onClick={() => {
-                                  setFormat(i === 0 ? "triage" : "answer");
-                                  setQuestion(q.question);
-                                  questionRef.current?.focus();
-                                }}
-                              >
-                                <div
-                                  className={
-                                    "starter-icon " + (i ? "violet" : "")
-                                  }
-                                >
-                                  {i ? (
-                                    <BookOpen size={17} />
-                                  ) : (
-                                    <Terminal size={17} />
-                                  )}
-                                </div>
-                                <span className="starter-title">
-                                  {q.id === "rotation"
-                                    ? "Trace an API failure"
-                                    : q.id === "retry"
-                                      ? "Check a retry policy"
-                                      : "Explore the evidence"}
-                                </span>
-                                <p>{q.question}</p>
-                              </button>
-                            ))}
-                          </div>
-                          {!examples.length && (
-                            <p className="muted">
-                              Add a runbook or a document in Knowledge, then ask
-                              a specific question about it.
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      {run && !busy && (
-                        <div className="follow-up">
-                          <span>Keep investigating</span>
-                          <button
-                            onClick={() => {
-                              setQuestion(
-                                "What evidence is missing to confirm the cause of this accounts API failure?",
-                              );
-                              questionRef.current?.focus();
-                            }}
-                          >
-                            What evidence is missing?
-                          </button>
-                          <button onClick={() => navigate("quality")}>
-                            Test retrieval <FlaskConical size={14} />
-                          </button>
-                        </div>
-                      )}
-                    </section>
-                    <aside
-                      className="evidence-panel"
-                      ref={sourceRef}
-                      aria-label="Source evidence"
-                    >
-                      <div className="panel-title">
-                        <div>
-                          <Layers3 size={17} />
-                          <strong>Evidence</strong>
-                        </div>
-                        <span className="count">
-                          {run ? run.sources.length : currentDocs.length}
-                        </span>
-                      </div>
-                      <p className="panel-description">
-                        {run
-                          ? "The actual passages retrieved for this investigation."
-                          : "Your answers are only as useful as the sources behind them."}
-                      </p>
-                      {run ? (
-                        <>
-                          <div className="source-list">
-                            {run.sources.map((source, i) => (
-                              <button
-                                key={source.id}
-                                className={
-                                  "source-card " +
-                                  (activeSource === source.citation
-                                    ? "active"
-                                    : "")
-                                }
-                                onClick={() =>
-                                  setActiveSource(source.citation || null)
-                                }
-                              >
-                                <span className="source-number">
-                                  {source.citation || "S" + (i + 1)}
-                                </span>
-                                <div>
-                                  <strong>{source.title}</strong>
-                                  <small>
-                                    {source.page
-                                      ? `Page ${source.page}`
-                                      : `Passage ${source.ordinal + 1}`}{" "}
-                                    · {source.kind || "Document"}
-                                  </small>
-                                </div>
-                                <ChevronRight size={14} />
-                              </button>
-                            ))}
-                          </div>
-                          {!run.sources.length && (
-                            <Empty
-                              title="No source evidence"
-                              text={
-                                run.mode === "general"
-                                  ? "General chat does not use workspace documents."
-                                  : "No matching passages were retrieved. Add or select a relevant source."
-                              }
-                            />
-                          )}{" "}
-                          {active && (
-                            <div className="passage">
-                              <div className="eyebrow accent">
-                                {active.citation} · SOURCE PASSAGE
-                              </div>
-                              <h3>{active.title}</h3>
-                              <div className="passage-meta">
-                                {active.filename}
-                                {active.page ? ` · page ${active.page}` : ""}
-                                <br />
-                                Updated {formatDate(active.updated_at)}
-                              </div>
-                              <blockquote>{active.text}</blockquote>
-                              {active.truncated && (
-                                <span className="inline-warning">
-                                  Passage shortened to fit the context limit.
-                                </span>
-                              )}
-                              <div className="passage-meta">
-                                {active.semantic_similarity !== undefined
-                                  ? `Similarity: ${active.semantic_similarity.toFixed(3)} · not confidence`
-                                  : `${active.matched_terms?.length || 0} query terms matched · not confidence`}
-                              </div>
-                            </div>
-                          )}
-                          <details className="trace">
-                            <summary>
-                              <Settings2 size={15} />
-                              Retrieval & run details
-                              <ChevronDown size={14} />
-                            </summary>
-                            <dl>
-                              <div>
-                                <dt>Retrieval</dt>
-                                <dd>{run.method}</dd>
-                              </div>
-                              <div>
-                                <dt>Retrieved</dt>
-                                <dd>{run.sources.length} passages</dd>
-                              </div>
-                              <div>
-                                <dt>Search time</dt>
-                                <dd>{run.retrieval_ms ?? "—"} ms</dd>
-                              </div>
-                              {!sampleRun && (
-                                <>
-                                  <div>
-                                    <dt>First token</dt>
-                                    <dd>
-                                      {run.first_token_ms === undefined
-                                        ? "—"
-                                        : `${run.first_token_ms} ms`}
-                                    </dd>
-                                  </div>
-                                  <div>
-                                    <dt>Output tokens</dt>
-                                    <dd>
-                                      {run.usage?.output_tokens ??
-                                        "Not reported"}
-                                    </dd>
-                                  </div>
-                                </>
-                              )}
-                            </dl>
-                            <p>
-                              {sampleRun
-                                ? "Sample playback; no model speed or accuracy is measured."
-                                : "Provider usage is shown only when reported."}{" "}
-                              Archived documents are excluded.
-                            </p>
-                          </details>
-                        </>
-                      ) : (
-                        <>
-                          <div className="source-list">
-                            {currentDocs.slice(0, 4).map((d) => (
-                              <button
-                                key={d.id}
-                                className="library-source"
-                                onClick={() => showDocument(d)}
-                              >
-                                <span className="file-icon">
-                                  <FileText size={17} />
-                                </span>
-                                <div>
-                                  <strong>{d.title}</strong>
-                                  <small>
-                                    {d.kind} ·{" "}
-                                    {d.sample ? "Sample" : "Uploaded"}
-                                  </small>
-                                </div>
-                                <ChevronRight size={14} />
-                              </button>
-                            ))}
-                          </div>
-                          <button
-                            className="text-link"
-                            onClick={() => navigate("knowledge")}
-                          >
-                            View all knowledge
-                          </button>
-                          <div className="evidence-principles">
-                            <span className="principle-icon">
-                              <ShieldCheck size={23} />
-                            </span>
-                            <h3>A little less guesswork.</h3>
-                            <p>
-                              Follow a citation to its source. See what is
-                              missing. Decide what to trust.
-                            </p>
-                            <div>
-                              <Check size={14} />
-                              Workspace-scoped retrieval
-                            </div>
-                            <div>
-                              <Check size={14} />
-                              Inspectable source passages
-                            </div>
-                            <div>
-                              <Check size={14} />
-                              Explicit gaps and errors
-                            </div>
-                          </div>
-                          <div className="quiet-note">
-                            <span className="status-dot" />
-                            Built for private, local inference.
-                            <br />
-                            <span>
-                              Hosted preview uses synthetic sample data.
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </aside>
-                  </div>
+                  <ChatWorkspace
+                    messages={messages}
+                    question={question}
+                    setQuestion={setQuestion}
+                    busy={busy}
+                    working={working}
+                    stage={stage}
+                    docs={docs}
+                    selected={selected}
+                    setSelected={setSelected}
+                    format={format}
+                    setFormat={setFormat}
+                    mode={mode}
+                    setMode={setMode}
+                    provider={provider}
+                    model={model}
+                    models={models}
+                    setModel={(p, m) => {
+                      setProvider(p);
+                      setModel(m);
+                    }}
+                    examples={examples}
+                    evidenceOpen={evidenceOpen}
+                    setEvidenceOpen={setEvidenceOpen}
+                    evidenceRun={evidenceRun}
+                    citation={activeSource}
+                    onSubmit={() => start()}
+                    onStop={() => controller.current?.abort()}
+                    onRetry={(index) =>
+                      start(messages[index].question, messages.slice(0, index))
+                    }
+                    onEdit={editMessage}
+                    onSource={chooseSource}
+                    onCopy={(item) =>
+                      action(async () => {
+                        await navigator.clipboard.writeText(exportRun(item));
+                        setNotice("Answer copied with source evidence.");
+                      })
+                    }
+                    onExport={(item) =>
+                      download("localgpt-answer.md", exportRun(item))
+                    }
+                    onFiles={uploadFiles}
+                    onKnowledge={() => navigate("knowledge")}
+                  />
                 )}
                 {view === "knowledge" && (
                   <section className="page-section">

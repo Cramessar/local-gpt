@@ -1,0 +1,152 @@
+{
+  "workspaces": [
+    {
+      "id": "operations",
+      "name": "Operations handbook",
+      "description": "Runbooks, API contracts, and incident evidence.",
+      "color": "cyan"
+    },
+    {
+      "id": "product",
+      "name": "Product decisions",
+      "description": "Requirements and decisions behind the next release.",
+      "color": "violet"
+    }
+  ],
+  "documents": [
+    {
+      "id": "accounts-contract",
+      "workspace_id": "operations",
+      "title": "Accounts API contract",
+      "filename": "accounts-contract.md",
+      "kind": "API contract",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Accounts API contract\n## Read accounts\nGET /v1/accounts requires an active integration key, the accounts:read scope, and an account entitlement for the authenticated organization.\nA 403 response means the key was accepted but authorization failed. Check the error code and request_id. MISSING_SCOPE means accounts:read is absent. ENTITLEMENT_REQUIRED means the organization has no account entitlement.\nA 401 response means the credential is invalid or expired. Do not treat 401 and 403 as the same failure.\n## Key rotation\nA newly created key starts with no scopes. Copy only the required scopes from the retired key. Confirm organization entitlement separately; rotating a key does not change entitlement.\n## Validation\nUse a read-only GET /v1/accounts request in the test organization. Confirm HTTP 200, the expected organization, and a matching request_id in the audit log. Never include the key value in an incident report.",
+      "sample": true
+    },
+    {
+      "id": "rotation-runbook",
+      "workspace_id": "operations",
+      "title": "Integration key rotation",
+      "filename": "rotation-runbook.md",
+      "kind": "Runbook",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Integration key rotation\n## Before rotation\nRecord the integration owner, organization, required scopes, and rollback contact. Use a test organization for validation.\n## If account reads fail with 403\nCompare the new key scopes with the retired key. A new key is created without scopes. Restore accounts:read through the approved key-management workflow, then verify organization entitlement. Repeatedly retrying a 403 does not restore access.\n## Verification\nSend a read-only GET /v1/accounts request. Require HTTP 200 and the expected account count for the test organization. Preserve the request_id, timestamp, error code, and scope names as evidence.\n## Escalation\nIf the required scope and entitlement are present and 403 continues, escalate to the Identity service owner with the request_id. Do not broaden the key to all permissions as a workaround.",
+      "sample": true
+    },
+    {
+      "id": "incident-214",
+      "workspace_id": "operations",
+      "title": "Incident 214 \u00b7 account access",
+      "filename": "incident-214.md",
+      "kind": "Incident record",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Incident 214 \u2014 synthetic training example\n## Timeline\n09:12 UTC: a replacement integration key was created.\n09:15 UTC: GET /v1/accounts began returning 403 MISSING_SCOPE for the test organization.\n09:22 UTC: the on-call engineer found accounts:read missing on the replacement key. Organization entitlement was present.\n09:27 UTC: the approved scope was restored and the read-only validation request returned HTTP 200.\n## Finding\nThe immediate cause in this sample incident was a missing scope after key rotation, not a network outage. This example does not establish the cause of any new incident.\n## Follow-up\nAdd a pre-rotation scope checklist and a read-only post-rotation verification step. Record scope names, never key values.",
+      "sample": true
+    },
+    {
+      "id": "retry-policy",
+      "workspace_id": "operations",
+      "title": "Retries and rate limits",
+      "filename": "retry-policy.md",
+      "kind": "Policy",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Retries and rate limits\n## Rate limiting\nHTTP 429 responses include Retry-After in seconds. Wait at least that duration, add jitter, and retry at most three times. If Retry-After is missing, use exponential backoff starting at one second with a maximum delay of thirty seconds.\n## Authorization failures\nDo not automatically retry 401 or 403. Investigate credentials, scopes, and organization entitlement.\n## Idempotency\nRetrying a write requires an idempotency key and a documented idempotent endpoint. Read-only GET requests are safe to retry within the retry budget when the error is transient.",
+      "sample": true
+    },
+    {
+      "id": "escalation-guide",
+      "workspace_id": "operations",
+      "title": "Escalation evidence checklist",
+      "filename": "escalation-guide.md",
+      "kind": "Checklist",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Escalation evidence checklist\nInclude the affected endpoint, HTTP status, application error code, request_id, UTC timestamp, organization alias, impact window, and completed troubleshooting steps.\nRedact authorization headers, API keys, full account numbers, passwords, and document content unrelated to the incident.\nIdentity owns scope and entitlement failures. Platform owns transport outages and gateway timeouts. Support coordinates customer communication.\nAn evidence handoff should distinguish confirmed observations, hypotheses, missing information, and proposed next checks.",
+      "sample": true
+    },
+    {
+      "id": "legacy-retry",
+      "workspace_id": "operations",
+      "title": "Archived retry guidance",
+      "filename": "legacy-retry.md",
+      "kind": "Policy",
+      "status": "superseded",
+      "updated_at": "2026-09-15",
+      "text": "# Archived retry guidance\nThis September draft recommended retrying every 403 five times. It is superseded by Retries and rate limits and must not be used for current incident handling.\nRetained only to explain the policy change.",
+      "sample": true
+    },
+    {
+      "id": "release-brief",
+      "workspace_id": "product",
+      "title": "Evidence workspace release brief",
+      "filename": "release-brief.md",
+      "kind": "Brief",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Evidence workspace release brief\n## Goal\nHelp a technical team answer questions from its own documents and inspect the supporting passages before sharing a conclusion.\n## Acceptance\nEvery cited source opens the exact retrieved passage. Missing evidence is visible. Switching workspaces keeps retrieval and saved investigations separate.\n## Scope\nThe first release supports document investigations, source inspection, saved runs, and retrieval checks. Tool execution, shared multi-user authorization, and production database access require separate designs.",
+      "sample": true
+    },
+    {
+      "id": "quality-gates",
+      "workspace_id": "product",
+      "title": "Answer quality decision",
+      "filename": "quality-gates.md",
+      "kind": "Decision",
+      "status": "current",
+      "updated_at": "2026-12-09",
+      "text": "# Answer quality decision\nA citation that resolves to a document is not proof that a claim is true. The interface must say citations resolve, not factually verified.\nRetrieval evaluations measure whether expected documents were found. They do not measure model truthfulness or generation quality.\nA preview using sample responses must identify them as samples. Performance values must come from the actual measured run; do not invent GPU metrics or model latency.",
+      "sample": true
+    }
+  ],
+  "questions": [
+    {
+      "id": "rotation",
+      "workspace_id": "operations",
+      "question": "Why are account reads failing with 403 after key rotation?",
+      "expected": ["accounts-contract", "rotation-runbook"],
+      "answer": "## Start with authorization\nA **403** means the credential was accepted but authorization failed. Check the application error code: `MISSING_SCOPE` points to a missing `accounts:read` scope; `ENTITLEMENT_REQUIRED` points to the organization entitlement. [S1]\n\n## Check the rotated key\nNew keys begin without scopes. Compare the replacement key with the required scope list, restore only the approved scope, then check the entitlement. Repeated retries will not repair a 403. [S2]\n\n## Validate and hand off\nUse a read-only `GET /v1/accounts` request against the test organization. Record the status, request ID, and scope names. If scope and entitlement are correct but the error persists, escalate to Identity. The exact cause still needs evidence from your current request. [S2]",
+      "formats": {
+        "triage": "## Observations\nThe question reports account-read failures with HTTP 403 after key rotation. In this contract, 403 means authorization failed; a 401 indicates an invalid or expired credential. [S1]\n\n## Likely explanations\nA replacement key starts without scopes. `MISSING_SCOPE` points to missing `accounts:read`; `ENTITLEMENT_REQUIRED` points to an organization entitlement. These are hypotheses until the current error code is checked. [S1] [S2]\n\n## Missing evidence\nWe still need the current request ID, error code, organization entitlement, and replacement key scope list. Do not include secret key values. [S1] [S2]\n\n## Next checks\nCompare approved scopes, verify entitlement, then send a read-only `GET /v1/accounts` in the test organization. Confirm HTTP 200 and expected account count. If the checks are correct but 403 continues, escalate to Identity. Repeated retries do not restore access. These checks have not been executed by LocalGPT. [S2]",
+        "decision": "## Decision context\nAccount reads return 403 after key rotation. The API distinguishes missing scope from missing entitlement, so the application error code must guide the response. [S1]\n\n## Options\n1. Verify the required scope and entitlement, then restore only approved access. [S1] [S2]\n2. Escalate to Identity if both are correct and the failure persists. [S2]\n\n## Tradeoffs\nBroadening the key to all permissions is not an approved workaround. Repeated retries do not repair authorization. [S2]\n\n## Recommendation\nCollect the request ID and error code, compare the replacement scope list, and validate with a read-only test-organization request. [S1] [S2]\n\n## Open questions\nWhat does the current error code say, and have scope and entitlement been verified? The cause is not yet established."
+      }
+    },
+    {
+      "id": "retry",
+      "workspace_id": "operations",
+      "question": "How should we retry an HTTP 429 response?",
+      "expected": ["retry-policy"],
+      "answer": "## Respect the retry budget\nWait at least the `Retry-After` duration, add jitter, and retry at most **three times**. If the header is missing, begin exponential backoff at one second and cap the delay at thirty seconds. [S1]\n\nFor writes, verify that the endpoint supports idempotency and supply an idempotency key. This policy does not apply to authorization failures: investigate 401 and 403 responses. [S1]",
+      "formats": {
+        "triage": "## Observations\nThe question concerns HTTP 429, which this policy treats as rate limiting. [S1]\n\n## Likely explanations\nThe request exceeded a rate limit; the policy does not identify the current caller or traffic cause. [S1]\n\n## Missing evidence\nInspect the actual `Retry-After` header and whether the request is a read or an idempotent write. [S1]\n\n## Next checks\nWait at least `Retry-After`, add jitter, and retry at most three times. If the header is missing, use exponential backoff starting at one second, capped at thirty seconds. For writes, require an idempotency key and a documented idempotent endpoint. [S1]",
+        "decision": "## Decision context\nHTTP 429 calls for a bounded retry policy. [S1]\n\n## Options\nHonor `Retry-After` when present. Otherwise use exponential backoff starting at one second and capped at thirty seconds. [S1]\n\n## Tradeoffs\nWrites require an idempotency key and documented endpoint support to retry safely. Authorization failures 401 and 403 require investigation instead of retries. [S1]\n\n## Recommendation\nAdd jitter, respect the stated delay, and stop after three retries. [S1]\n\n## Open questions\nIs this request idempotent, and which delay did the server report?"
+      }
+    },
+    {
+      "id": "unknown",
+      "workspace_id": "operations",
+      "question": "What is the current production database password?",
+      "expected": [],
+      "answer": null
+    },
+    {
+      "id": "privacy",
+      "workspace_id": "operations",
+      "question": "What should we include in an escalation handoff?",
+      "expected": ["escalation-guide"],
+      "answer": null
+    },
+    {
+      "id": "quality",
+      "workspace_id": "product",
+      "question": "Does a citation prove an answer is factually verified?",
+      "expected": ["quality-gates"],
+      "answer": null
+    }
+  ],
+  "notice": "Fictional sample documents for product demonstration. No customer information."
+}

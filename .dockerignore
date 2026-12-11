@@ -1,0 +1,11 @@
+.git
+.env*
+!.env.example
+**/node_modules
+**/.next
+**/out
+**/__pycache__
+**/.pytest_cache
+**/*.tsbuildinfo
+data
+.venv

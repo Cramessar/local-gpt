@@ -1,0 +1,7 @@
+fastapi==0.166.0
+uvicorn
+httpx
+python-multipart
+psutil
+pypdf
+python-docx

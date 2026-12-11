@@ -1,11 +1,9 @@
 import type { AppProps } from "next/app";
+import "@fontsource/atkinson-hyperlegible-next/400.css";
+import "@fontsource/atkinson-hyperlegible-next/500.css";
+import "@fontsource/atkinson-hyperlegible-next/600.css";
+import "@fontsource/atkinson-hyperlegible-next/700.css";
 import "../styles/globals.css";
-
-
 export default function App({ Component, pageProps }: AppProps) {
-  return (
-    <div className="app">
-      <Component {...pageProps} />
-    </div>
-  );
+  return <Component {...pageProps} />;
 }

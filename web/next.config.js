@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+module.exports = {
   reactStrictMode: true,
+  poweredByHeader: false,
+  ...(process.env.LOCALGPT_STATIC_EXPORT === "1"
+    ? { output: "export", images: { unoptimized: true } }
+    : {}),
 };
-module.exports = nextConfig;

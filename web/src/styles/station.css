@@ -2242,3 +2242,12 @@
     min-height: 44px;
   }
 }
+
+@media (max-width: 760px) {
+  .station .st-sidebar {
+    visibility: hidden;
+  }
+  .station.menu-open .st-sidebar {
+    visibility: visible;
+  }
+}

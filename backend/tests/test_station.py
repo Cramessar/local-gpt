@@ -488,3 +488,47 @@ def test_text_pdf_candidate_keeps_source_evidence(hub):
     assert result["totals"] == {} and not result["issues"]
     assert result["candidates"][0]["evidence_found"]
     assert result["candidates"][0]["source"] == "invoice.pdf"
+
+
+def test_shutdown_keeps_worker_lock_until_copy_thread_finishes(hub, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("STATION_WORKER", "1")
+    started, release = threading.Event(), threading.Event()
+    real_archive = archive_folder
+
+    def slow_archive(*args):
+        started.set()
+        assert release.wait(timeout=5)
+        return real_archive(*args)
+
+    monkeypatch.setattr("station.archive_folder", slow_archive)
+    source = Path(hub.roots["input"]["path"])
+    (source / "important.txt").write_text("keep this")
+    agent = make_agent(hub, "archive")
+    run = hub.enqueue(agent["id"])
+
+    async def scenario():
+        app = SimpleNamespace(state=SimpleNamespace())
+        manager = hub.lifespan(app)
+        await manager.__aenter__()
+        closing = None
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            closing = asyncio.create_task(manager.__aexit__(None, None, None))
+            await asyncio.sleep(0.02)
+            assert not closing.done()
+            contender = Station(hub.store, roots=hub.roots)
+            with pytest.raises(RuntimeError, match="one API worker"):
+                async with contender.lifespan(SimpleNamespace(state=SimpleNamespace())):
+                    pass
+        finally:
+            release.set()
+            if closing is not None:
+                await asyncio.wait_for(closing, timeout=3)
+            else:
+                await manager.__aexit__(None, None, None)
+        assert hub.run(run["id"])["status"] == "succeeded"
+
+    asyncio.run(scenario())

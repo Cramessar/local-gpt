@@ -299,7 +299,7 @@ export default function StationPage() {
             onClick={() => setMenu(false)}
           />
         )}
-        <aside className="st-sidebar">
+        <aside id="station-navigation" className="st-sidebar">
           <button className="st-brand" onClick={() => navigate("overview")}>
             <Mark />
             <span>
@@ -400,6 +400,8 @@ export default function StationPage() {
               <button
                 className="st-icon st-mobile-menu"
                 aria-label="Open navigation"
+                aria-expanded={menu}
+                aria-controls="station-navigation"
                 onClick={() => setMenu(true)}
               >
                 <Menu size={21} />

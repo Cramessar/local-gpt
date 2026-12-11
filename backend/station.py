@@ -59,6 +59,7 @@ class Station:
         self.roots = roots if roots is not None else roots_from_env()
         self.vault = Vault(self.directory)
         self.gateway = gateway or ModelGateway(self.vault)
+        self.stopping = asyncio.Event()
         with store.db() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS station_entities(kind TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(kind,id));
@@ -480,7 +481,7 @@ class Station:
                 self.save_run(run, db)
 
     async def worker(self):
-        while True:
+        while not self.stopping.is_set():
             self.schedule()
             with self.store.db() as db:
                 row = db.execute(
@@ -489,7 +490,8 @@ class Station:
             if row:
                 await self.execute(row[0])
             else:
-                await asyncio.sleep(2)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.stopping.wait(), timeout=2)
 
     def review(self, id, body):
         with self.store.db() as db:
@@ -562,15 +564,20 @@ class Station:
                 "Automation Station supports one API worker per data directory."
             ) from None
         self.recover()
+        self.stopping.clear()
         task = asyncio.create_task(self.worker())
         app.state.station_worker = task
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            # Keep the process lock while a file-copy thread finishes. Cancelling
+            # to_thread does not stop its filesystem writes. A forced process kill
+            # releases the lock and recovery marks the unfinished job interrupted.
+            self.stopping.set()
+            try:
                 await task
-            handle.close()
+            finally:
+                handle.close()
 
 
 def router(station):

@@ -19,7 +19,7 @@ flowchart TD
   Review --> Output[Approved output]
 ```
 
-The graph is inspect → work → report. Job persistence and scheduling are separate from the graph. Single-worker locking uses `flock`; Docker/Linux is the supported background execution environment. API workspaces remain compatible with the prior evidence/chat application at `/research`.
+The graph is inspect → work → report. Job persistence and scheduling are separate from the graph. Single-worker locking uses `flock`; Docker/Linux is the supported background execution environment. Graceful shutdown keeps that lock until an active job finishes, including file-copy threads. Forced termination is recovered as an interrupted run. API workspaces remain compatible with the prior evidence/chat application at `/research`.
 
 Archive bytes use immutable hash names, write/fsync/atomic installation and read-back verification. A manifest associates original names with versions; disappearance changes presence metadata, not stored content. Marker files prevent an offline mount from looking like a valid empty root. These checks are intended for trusted local mounts, not a hardened filesystem sandbox against a hostile process racing symlinks or modifying archived objects. Narrow the mounted roots and protect output permissions.
 

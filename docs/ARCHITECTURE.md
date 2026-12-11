@@ -30,21 +30,30 @@ The static demo uses the same UI with a separate browser adapter and the shared 
 
 ## API surface
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /health` | API process readiness, not model readiness |
-| `GET /v1/runtime` | Provider discovery and observed host metrics |
-| `GET /v1/workspaces` / `POST /v1/workspaces` | List/create collections |
-| `POST /v1/sample` | Idempotently add the fictional demo corpus |
-| `GET/POST /v1/workspaces/{id}/documents` | Inventory/upload |
-| `GET/PATCH/DELETE /v1/workspaces/{id}/documents/{doc}` | Inspect/archive/delete |
-| `POST /v1/workspaces/{id}/documents/{doc}/reindex` | Embed with the configured model |
-| `POST /v1/search` | Retrieve source passages without generation |
-| `POST /v1/chat` | Stream grounded or explicitly general answers |
-| `GET /v1/workspaces/{id}/runs[/{run}]` | List/read saved investigation snapshots |
-| `POST /v1/workspaces/{id}/evaluate` | Run up to 30 question/expected-document checks |
+| Endpoint                                               | Purpose                                        |
+| ------------------------------------------------------ | ---------------------------------------------- |
+| `GET /health`                                          | API process readiness, not model readiness     |
+| `GET /v1/runtime`                                      | Provider discovery and observed host metrics   |
+| `GET /v1/workspaces` / `POST /v1/workspaces`           | List/create collections                        |
+| `POST /v1/sample`                                      | Idempotently add the fictional demo corpus     |
+| `GET/POST /v1/workspaces/{id}/documents`               | Inventory/upload                               |
+| `GET/PATCH/DELETE /v1/workspaces/{id}/documents/{doc}` | Inspect/archive/delete                         |
+| `POST /v1/workspaces/{id}/documents/{doc}/reindex`     | Embed with the configured model                |
+| `POST /v1/search`                                      | Retrieve source passages without generation    |
+| `POST /v1/chat`                                        | Stream grounded or explicitly general answers  |
+| `GET /v1/workspaces/{id}/runs[/{run}]`                 | List/read saved investigation snapshots        |
+| `GET /v1/workspaces/{id}/runs/{run}/thread`            | Read a root-to-leaf conversation branch        |
+| `POST /v1/workspaces/{id}/evaluate`                    | Run up to 30 question/expected-document checks |
 
-The schema is available at `/docs` on a locally run API. Example search body: `{"workspace_id":"operations","question":"accounts missing scope","k":6,"document_ids":[]}`. Evaluation body: `{"cases":[{"question":"accounts missing scope","expected":["accounts-contract"]}]}`. Chat adds `provider`, `model`, `mode` (`evidence` or `general`), `format` (`answer`, `triage`, `decision`), and optional bounded user/assistant history. The current UI treats each question as an independent saved investigation.
+The schema is available at `/docs` on a locally run API. Example search body: `{"workspace_id":"operations","question":"accounts missing scope","k":6,"document_ids":[]}`. Evaluation body: `{"cases":[{"question":"accounts missing scope","expected":["accounts-contract"]}]}`. Chat adds `provider`, `model`, `mode` (`evidence` or `general`), `format` (`answer`, `triage`, `decision`), and optional bounded user/assistant history. The UI sends an optional `parent_run_id` to continue a saved conversation. Explicit `history` and a saved parent cannot be combined.
+
+## Conversation integrity
+
+A run stores an optional parent ID in its existing JSON payload. Every ancestor is loaded through the same workspace scope. Old independent runs remain valid one-turn conversations; no SQLite migration or demo storage reset is required. Edits and retries append sibling runs instead of modifying original snapshots. The sidebar lists leaves from the most recent 100 live API runs (the browser demo lists all locally saved runs); search covers the root title and latest question. Full-history search, renaming, deletion and pagination remain future work.
+
+Generation includes at most six earlier user/assistant pairs, capped at 2,000 question characters and 3,000 answer characters per pair. Earlier citation markers become `[previous source]` before truncation; current citation IDs refer only to the current retrieved snapshot. A source link resolving does not prove the model used it correctly. Completed and no-evidence turns may have children; interrupted or failed answers must be retried or edited first. Branches stop at 50 turns, with cycle detection on reads.
+
+For referential follow-ups (for example, “summarize that”), a deterministic heuristic appends up to three earlier questions to the retrieval query. The current question is capped at 4,900 characters for this expanded query and each earlier question at 1,000; the actual query is visible in the source drawer. This is not a semantic question rewriter: it can over-retrieve when the subject changes or miss longer-range references. The model still receives the current full question. New searches always obey current document selection and archival status; previous answers are context, not verified evidence. The demo applies the same query expansion and parent rules but never runs a language model.
 
 ## Input and application boundaries
 

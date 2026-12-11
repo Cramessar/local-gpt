@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { once } from "node:events";
 export const config = { api: { bodyParser: false, responseLimit: false } };
 const allowed =
-  /^(health|v1\/(runtime|sample|search|chat|workspaces(?:\/[a-zA-Z0-9_-]+(?:\/(?:evaluate|runs(?:\/[a-zA-Z0-9_-]+)?|documents(?:\/[a-zA-Z0-9_-]+(?:\/reindex)?)?))?)?))$/;
+  /^(health|v1\/(runtime|sample|search|chat|workspaces(?:\/[a-zA-Z0-9_-]+(?:\/(?:evaluate|runs(?:\/[a-zA-Z0-9_-]+(?:\/thread)?)?|documents(?:\/[a-zA-Z0-9_-]+(?:\/reindex)?)?))?)?))$/;
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse,

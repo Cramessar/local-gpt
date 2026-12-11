@@ -36,6 +36,10 @@ export type Source = {
   truncated?: boolean;
 };
 export type Run = {
+  parent_run_id?: string | null;
+  conversation_title?: string;
+  context_turns?: number;
+  retrieval_query?: string;
   id: string;
   workspace_id: string;
   question: string;

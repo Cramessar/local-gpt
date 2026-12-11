@@ -416,3 +416,180 @@ def test_embedding_coverage_is_not_overstated(store):
     store.store_embeddings("operations", "accounts-contract", [[1.0, 0.0]], "fixture")
     result = client.post("/v1/search", json=body).json()
     assert result["method"] == "hybrid" and "covers 1 of" in result["warnings"][0]
+
+
+class ConversationProvider(FakeProvider):
+    messages = None
+
+    async def stream(self, provider, model, messages):
+        self.messages = messages
+        async for event in super().stream(provider, model, messages):
+            yield event
+
+
+def ask(client, question="accounts missing scope rotation", **extra):
+    response = client.post(
+        "/v1/chat",
+        json={
+            "workspace_id": "operations",
+            "question": question,
+            "model": "test",
+            **extra,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return events(response)[-1]["run"]
+
+
+def test_conversation_reopens_and_branches_without_overwriting(client):
+    first = ask(client)
+    second = ask(client, "What should we check for that?", parent_run_id=first["id"])
+    branch = ask(client, "What about retry policy instead?", parent_run_id=first["id"])
+    for leaf in (second, branch):
+        turns = client.get(
+            f"/v1/workspaces/operations/runs/{leaf['id']}/thread"
+        ).json()["runs"]
+        assert [t["id"] for t in turns] == [first["id"], leaf["id"]]
+        assert turns[0] == first
+        assert leaf["conversation_title"] == first["question"]
+        assert leaf["context_turns"] == 1
+        assert first["question"] in leaf["retrieval_query"]
+    assert second["id"] != branch["id"]
+    assert len(client.get("/v1/workspaces/operations/runs").json()["runs"]) == 3
+
+
+def test_conversation_parent_cannot_cross_workspace(client):
+    first = ask(client)
+    assert (
+        client.get(f"/v1/workspaces/product/runs/{first['id']}/thread").status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/v1/chat",
+            json={
+                "workspace_id": "product",
+                "question": "summarize that",
+                "model": "test",
+                "parent_run_id": first["id"],
+            },
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/v1/chat",
+            json={
+                "workspace_id": "operations",
+                "question": "summarize",
+                "model": "test",
+                "parent_run_id": "missing",
+            },
+        ).status_code
+        == 404
+    )
+
+
+def test_history_uses_six_turns_and_does_not_rebind_old_citations(store, monkeypatch):
+    monkeypatch.delenv("LOCALGPT_API_KEY", raising=False)
+    provider = ConversationProvider()
+    client = TestClient(create_app(store, provider))
+    parent = None
+    for i in range(8):
+        parent = store.save_run(
+            "operations",
+            {
+                "question": f"question {i}",
+                "answer": "[S1]" * 1000,
+                "sources": [],
+                "status": "complete",
+                "parent_run_id": parent["id"] if parent else None,
+            },
+        )
+    result = ask(client, parent_run_id=parent["id"])
+    history = provider.messages[1:-1]
+    assert len(history) == 12 and result["context_turns"] == 6
+    assert history[0]["content"] == "question 2"
+    assert all("[S1]" not in m["content"] for m in history)
+    assert sum(len(m["content"]) for m in history) <= 30000
+    assert "[previous source]" in history[1]["content"]
+    assert "current source passages" in provider.messages[0]["content"]
+
+
+def test_followup_search_keeps_context_and_still_abstains(client, store):
+    first = ask(client)
+    second = ask(client, "What should we check for that?", parent_run_id=first["id"])
+    third = ask(client, "Summarize those", parent_run_id=second["id"])
+    assert first["question"] in third["retrieval_query"]
+    assert third["sources"]
+    missing = ask(client, "production database password", parent_run_id=third["id"])
+    assert missing["status"] == "no_evidence" and missing["sources"] == []
+    store.set_status("operations", "accounts-contract", "superseded")
+    next_run = ask(client, "What about that contract?", parent_run_id=third["id"])
+    assert "accounts-contract" not in {s["document_id"] for s in next_run["sources"]}
+    assert client.get(f"/v1/workspaces/operations/runs/{first['id']}").json() == first
+
+
+def test_incomplete_parent_and_mixed_history_rejected(client, store):
+    first = ask(client)
+    payload = {
+        "workspace_id": "operations",
+        "question": "follow up",
+        "model": "test",
+        "parent_run_id": first["id"],
+        "history": [{"role": "user", "content": "unrelated"}],
+    }
+    assert client.post("/v1/chat", json=payload).status_code == 400
+    del payload["history"]
+    for status in ("cancelled", "error"):
+        incomplete = store.save_run(
+            "operations",
+            {
+                "question": "interrupted",
+                "answer": "partial",
+                "sources": [],
+                "status": status,
+            },
+        )
+        payload["parent_run_id"] = incomplete["id"]
+        response = client.post("/v1/chat", json=payload)
+        assert response.status_code == 400 and "incomplete" in response.json()["detail"]
+
+
+def test_conversation_limit_and_legacy_single_runs(client, store):
+    parent = None
+    for i in range(50):
+        parent = store.save_run(
+            "operations",
+            {
+                "question": str(i),
+                "answer": "complete",
+                "sources": [],
+                "status": "complete",
+                "parent_run_id": parent["id"] if parent else None,
+            },
+        )
+    assert len(store.thread("operations", parent["id"])) == 50
+    assert (
+        client.post(
+            "/v1/chat",
+            json={
+                "workspace_id": "operations",
+                "question": "continue",
+                "model": "test",
+                "parent_run_id": parent["id"],
+            },
+        ).status_code
+        == 400
+    )
+    legacy = store.save_run(
+        "operations",
+        {
+            "question": "original v2 run",
+            "answer": "answer",
+            "sources": [],
+            "status": "complete",
+        },
+    )
+    assert store.thread("operations", legacy["id"]) == [legacy]
+    assert ask(client, parent_run_id=legacy["id"])["context_turns"] == 1

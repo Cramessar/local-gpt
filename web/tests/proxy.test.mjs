@@ -148,3 +148,25 @@ test("browser disconnect aborts the upstream request", async () => {
     globalThis.fetch = previous;
   }
 });
+
+test("proxy permits a saved conversation thread but rejects nested arbitrary paths", async () => {
+  const previous = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      assert.ok(url.endsWith("/v1/workspaces/operations/runs/run-123/thread"));
+      return Response.json({ runs: [{ id: "run-123" }] });
+    };
+    const res = new ResponseMock();
+    await handler(request("v1/workspaces/operations/runs/run-123/thread"), res);
+    assert.equal(res.statusCode, 200);
+    assert.match(Buffer.concat(res.parts).toString(), /run-123/);
+    const invalid = new ResponseMock();
+    await handler(
+      request("v1/workspaces/operations/runs/run-123/thread/secrets"),
+      invalid,
+    );
+    assert.equal(invalid.statusCode, 404);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

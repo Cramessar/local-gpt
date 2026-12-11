@@ -3,7 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOCALGPT_DATA_DIR=/data LOCALGP
 WORKDIR /app
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home app && mkdir /data && chown app:app /data
-COPY backend/app.py backend/store.py backend/providers.py backend/extract.py ./
+COPY backend/*.py ./
 COPY web/public/data/demo.json ./seed/demo.json
 USER app
 EXPOSE 8000

@@ -5,3 +5,6 @@ python-multipart
 psutil
 pypdf
 python-docx
+langgraph>=1,<2
+cryptography>=46
+openpyxl>=3.1,<4

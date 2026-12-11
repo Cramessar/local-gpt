@@ -1,97 +1,90 @@
-# LocalGPT · Evidence workspace
+# Automation Station
 
-**Find the answer. Keep the evidence.**
+**A local-first home for useful agents.** Give a helper a task, a workspace, a model and a schedule. Review what it did before publishing its reports.
 
-A private research and troubleshooting workspace for people who need to explain a finding, not just receive a fluent answer. Organize runbooks and documents, investigate a question with a local model, inspect the exact passages behind its citations, and export a reviewable record.
+Formerly LocalGPT. The existing evidence/chat workspace remains at `/research`; the home screen now organizes agents, folders, model profiles and run history.
 
-Built by [Chris Ramessar](https://cramessar.github.io). The December 2026 redesign focuses on evidence, failure transparency, and product quality. The conversation update adds a calmer chat interface and persistent follow-ups. [Conversation design and next steps](docs/CONVERSATION_DESIGN.md). [Read the review](docs/DECEMBER_2026_REVIEW.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Five-minute demo](docs/DEMO.md) · [Migration from v1](docs/MIGRATION.md).
+## Three jobs you can run today
 
-## What it does
+| Agent | Reads | Produces | Uses AI? |
+|---|---|---|---|
+| Folder Keeper | A locally synced folder | Verified, content-addressed versions and a filename/version manifest on a mounted NAS | No |
+| Daily Orders | CSV, XLSX, JSON, text PDF, DOCX, TXT, Markdown | Reviewed line items, currency subtotals and a Word report | For document extraction; structured rows and arithmetic use code |
+| Folder Briefing | A bounded folder of readable documents | A report following your instructions, with requested source references | Your chosen profile |
 
-- **Conversations:** continue a research thread, search recent conversations, edit or retry a message as a new branch, and reopen the complete thread. A persistent composer keeps attachments, source selection, model and response preferences in reach.
-- **Evidence:** stream answers from Ollama or an OpenAI-compatible runtime; inspect each answer’s source passages in an optional drawer; choose a research answer, troubleshooting brief, or decision memo; stop generation; export Markdown with evidence.
-- **Knowledge:** separate document collections into workspaces; extract PDF, DOCX, text, Markdown, CSV, JSON and logs; deduplicate content; archive stale guidance; delete indexed passages; add optional embeddings.
-- **Quality lab:** test whether questions retrieve expected documents, including a negative case that should return no evidence. Run your own checks and export the results. These are retrieval checks, **not model accuracy scores**.
-- **Runtime:** discover installed models, see provider readiness and actual reported usage. No fabricated GPU performance, automatic provider switches, or hidden cloud inference.
-- **Interactive demo:** the same UI can be exported as a static site. Retrieval and text uploads work in the browser; guided responses are explicitly labeled samples. Other questions show extracts. No model is run in this mode.
+Choose **Claude, OpenAI or Ollama per agent**. Provider keys are encrypted on the server. Cloud processing must be explicitly allowed for that agent. No automatic provider fallback. The interactive web preview uses clearly labelled fictional files and reports; it never collects API keys, accesses folders or runs background schedules.
 
 ## Start locally
 
-Prerequisites: Docker with Compose, and an installed Ollama model if you want generated answers. The UI, document library and retrieval checks work without a GPU or model. No weights are automatically downloaded.
-
 ```bash
-git clone https://github.com/Cramessar/local-gpt.git
+git clone --branch codex/automation-station https://github.com/Cramessar/local-gpt.git
 cd local-gpt
-docker compose up --build
+docker compose up --build -d
 ```
 
-Open **http://localhost:5173**. Choose **Load sample investigation**, then inspect **Runtime**. By default the API connects to Ollama on the host at `http://host.docker.internal:11434`. If your host runtime only listens on loopback, configure it for Docker host access or use the optional container below. Keep its port restricted to your machine and Docker network.
+Open **http://localhost:5173**. The API is internal to Docker. Docker Desktop with WSL2 is the recommended Windows runtime; native Windows Python is not supported by the background worker lock. One API worker runs per database. The browser may close; the server and mounted drives must remain running.
 
-The application UI binds to `127.0.0.1`; the API is internal to Compose. `LOCALGPT_API_KEY` is an optional shared API key between the web server and API, **not user authentication**. This release is intended for one trusted user on a local machine. Do not expose it to a shared network without an authentication and access-control design.
+1. Create a workspace.
+2. Copy `compose.folders.example.yml` to `compose.folders.yml`; replace the host input/NAS paths with existing directories. Input mounts are read-only. Keep source and destination trees separate.
+3. Put a `.station-root` text file containing `station-input` in the input root, and one containing `station-nas` in the NAS root. These markers prevent an absent/replaced mount from masquerading as an empty folder. Do not create them in an unmounted NAS fallback directory.
+4. Start with `docker compose -f docker-compose.yml -f compose.folders.yml up -d`. Ensure the container user (UID 10001) can read input and write output. The output filesystem must support atomic rename and hard links; test the connection before scheduling.
+5. In **Connections & models**, add folder connections and, if needed, a provider profile with an exact model ID. Ollama uses `OLLAMA_URL` from `.env` (default: `http://host.docker.internal:11434`). Cloud profiles use their official API endpoints.
+6. Create an agent, test a small folder, review its output, then enable a schedule.
 
-### Optional Ollama container
+For OneDrive, mark inputs **Always keep on this device**. Online-only placeholders may not be readable inside Docker. This integration reads an already synced folder; it does not implement Microsoft OAuth or intercept remote deletes.
 
-Copy `.env.example` to `.env` and set `OLLAMA_URL=http://ollama:11434`.
+## Daily order inputs
 
-```bash
-docker compose --profile ollama up --build -d
-# Substitute an appropriate model you have chosen for your hardware.
-docker compose exec ollama ollama pull <model-name>
+Structured files use these exact columns/keys, one line item per row:
+
+```csv
+order_id,line_id,date,customer,item,quantity,unit_price,currency
+CS-1042,1,2026-12-11,Nora Bennett,NFC guest key,12,32.50,USD
 ```
 
-For NVIDIA acceleration with the Container Toolkit installed:
+XLSX reads all sheets with this header. Formulas are rejected; export calculated values first. JSON accepts an array of line objects or `{ "orders": [...] }`. Dates are `YYYY-MM-DD` in the agent's timezone; daily schedules cover the current local date. Run another date manually from a report's **Another day?** control.
 
-```bash
-docker compose -f docker-compose.yml -f compose.gpu.yml --profile ollama up --build -d
-```
+PDF/DOCX/text orders use the selected model to propose line items. Every candidate requires human confirmation or exclusion. Missing values are never guessed into totals. Source quotes and fingerprints accompany results. Scanned/image-only files require OCR outside the app. Invalid files/rows and conflicting duplicate IDs are listed as exclusions; they never silently disappear from the report. A partial report can be approved with its exceptions visible.
 
-Select the discovered model in the chat composer. The default optional image is Ollama `0.40.21`, the stable release observed in the December 11 review; override `OLLAMA_IMAGE` deliberately when updating. See [Ollama Docker guidance](https://docs.ollama.com/docker).
+Totals use decimal arithmetic and per-line half-up rounding. Identical `(order_id, line_id)` copies are deduplicated; conflicting copies are all excluded. Orders with mixed currencies are excluded. Supported currencies: USD, CAD, GBP, EUR, AUD, NZD. Subtotals exclude tax, shipping, discounts and refunds. This is an operational summary, not a general accounting system.
 
-### Compatible runtimes and embeddings
+## File protection, precisely
 
-Set `OPENAI_BASE_URL` to a local OpenAI-compatible base URL, including `/v1` when required, and `OPENAI_API_KEY` if required. Restart the API and refresh Runtime. vLLM and LM Studio are examples; their protocol adapters are tested with fixtures, not certified against every runtime or model. A model endpoint outside your machine receives the context you send to it. Privacy depends on the server configuration.
+Folder Keeper copies content while it is available, verifies SHA-256, and retains every observed version when the source disappears. It never deletes source files or propagates deletions. A content-addressed `objects/` directory stores bytes; `manifest.json` maps original relative filenames to hashes; immutable per-run snapshots retain that mapping. To restore a version, copy the named hash object back to its original filename. A restore UI is planned.
 
-Set `EMBED_MODEL` to an already installed Ollama embedding model for hybrid retrieval. New uploads are embedded in batches. Use the Reindex action on existing documents. Changing this setting does not rewrite old vectors automatically. Embedding failure produces a visible warning and uses lexical retrieval; generation failure never silently changes providers. No embedding model is bundled.
+**This is not complete backup coverage.** Files deleted before the first successful copy cannot be recovered; changes between scans, offline periods and partial syncs can be missed. Missing/unreadable roots fail the run; mount markers guard identity. Test retention and restore behavior with sample files before depending on it. Incomplete jobs can leave additional verified objects; the next run safely reuses them.
 
-## Development and checks
+## Model profiles and privacy
 
-Python 3.12+ and Node 24 are used for validation. In one terminal:
+- Claude: Messages API, bearer API key, version `2026-10-21`; an organization-scoped key may need an Anthropic workspace ID.
+- OpenAI: Responses API with `store: false`. Provider retention policies still apply.
+- Ollama: local `/api/chat`, explicitly selected model. Capability and extraction quality depend on that model.
+- API keys never enter run snapshots or API responses. They are Fernet-encrypted in SQLite with a generated `/data/station.key`, or an explicitly supplied `STATION_MASTER_KEY`. Back up the key separately from the database. Encryption at rest does not protect a compromised host with both files.
+- LangGraph executes the three bounded workflow stages. LangSmith tracing is disabled around runs. Models cannot execute shell commands, send messages, change permissions or delete sources.
+- One trusted local operator, not multi-tenant SaaS. Workspaces organize data; they are not per-user authorization boundaries. Keep the web port bound to localhost unless you add authentication and a reviewed access layer.
+
+## Scheduling and recovery
+
+SQLite persists agent definitions, immutable run configuration snapshots, queued jobs, reports and approvals. A single server worker scans schedules and processes one job at a time. A partial unique index prevents overlapping jobs for an agent. Missed slots coalesce into one run; this is not exactly-once execution. Daily times use IANA timezones: spring gaps advance to the first valid minute, repeated fall times run once on the first occurrence.
+
+Queued jobs survive restarts. In-flight jobs are marked interrupted and require an explicit rerun, avoiding silent repeated model charges. LangGraph manages stage execution; the SQLite queue and scheduler are application code. There is no distributed worker fleet or persisted LangGraph checkpoint replay in this release. Pausing prevents future schedule slots; already queued/running jobs finish.
+
+Initial limits: 500 files, 10 MB per file, 100 MB per run, 1,000 order lines, 10 model-extracted order documents per run, 24,000 characters per extracted order document, 48,000 characters per briefing. Requests time out after 90 seconds per model call. No silent truncation or inferred prices.
+
+## Development and validation
 
 ```bash
 python -m venv .venv
-# Activate the environment using your platform's normal command.
-pip install -r backend/requirements-dev.txt
-# Native development: point to the host runtime, not Docker's host alias.
-# Bash: export OLLAMA_URL=http://127.0.0.1:11434
-# PowerShell: $env:OLLAMA_URL='http://127.0.0.1:11434'
-python -m uvicorn app:app --app-dir backend --host 127.0.0.1 --port 8000
-```
-
-In another terminal:
-
-```bash
+.venv/bin/pip install -r backend/requirements-dev.txt
+.venv/bin/python -m pytest backend/tests -q
 cd web
 npm ci
-npm run dev
-```
-
-Run validation from the repository root:
-
-```bash
-python -m pytest backend/tests -q
-cd web
-npm run typecheck
 npm test
+npm run typecheck
 npm run build
 npm run build:demo
 ```
 
-The static demo is written to `web/out`. Serve that directory with a static host. The regular production build must run again before `npm start` after building the demo. Never pass provider keys with a `NEXT_PUBLIC_` prefix. The demo has no API route or model connection; documents and runs are stored in this browser's local storage.
+The demo exports to `web/out`; live mode uses the same-origin Next.js API proxy. Automated tests exercise archive retention/corruption, folder boundaries and mount identity, mixed order formats, review gates, duplicate/conflicting totals, DST schedules, restart recovery, credentials, provider request contracts and existing research behavior. Provider tests use mock HTTP responses; they do not establish live account/model quality. CI also builds and starts the actual containers and exercises the deployed proxy/worker.
 
-GitHub Actions runs Python tests on 3.12 and 3.14, frontend tests and both builds on Node 24, plus a Docker boot and same-origin API smoke test. The tests use deterministic provider fixtures: **successful protocol tests are not evidence of real-model quality or latency**. Use the [local model acceptance checklist](docs/DEMO.md#live-model-acceptance) before presenting live inference.
-
-## Boundaries
-
-No OCR, image understanding, web browsing, MCP execution, autonomous remediation, multi-user login, or encryption-at-rest is provided. Source text is untrusted data; prompt instructions reduce accidental obedience but do not eliminate prompt injection. The model has no execution tools. Citation validation only checks that IDs resolve to retrieved passages; people still need to verify claims.
-
-This is a deliberate first release of the evidence workflow. [The roadmap](docs/ROADMAP.md) defines measurable next iterations rather than advertising unfinished capabilities.
+See [architecture and acceptance](docs/AUTOMATION_STATION.md), [iteration plan](docs/ROADMAP.md), and [prior research workspace architecture](docs/ARCHITECTURE.md).

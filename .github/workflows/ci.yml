@@ -1,4 +1,4 @@
-name: Validate LocalGPT
+name: Validate Automation Station
 on:
   pull_request:
   push:
@@ -73,6 +73,51 @@ jobs:
           with urlopen(base + "/workspaces/operations/runs/" + child["id"] + "/thread") as response:
               turns = json.load(response)["runs"]
           assert [turn["id"] for turn in turns] == [parent["id"], child["id"]]
+          PYTHON
+      - name: Exercise the hub worker and reviewed report publication
+        run: |
+          docker compose exec -T toolserver python - <<'PYTHON'
+          import json
+          from pathlib import Path
+          from station import Station
+          from station_models import AgentInput, ConnectionInput
+          from store import Store
+          root = Path("/data/acceptance")
+          (root / "input").mkdir(parents=True, exist_ok=True)
+          (root / "output").mkdir(exist_ok=True)
+          (root / "input/orders.csv").write_text("order_id,line_id,date,customer,item,quantity,unit_price,currency\nCI-1,1,2026-12-11,Sample customer,Guest key,3,12.50,USD\n")
+          store = Store("/data/workspace.sqlite3")
+          store.create_workspace("Acceptance", id="station-ci")
+          # Bind to the existing /data volume for this isolated container test only.
+          roots = {"ci": {"path": "/data/acceptance", "writable": True}}
+          hub = Station(store, roots=roots)
+          src = hub.connection(ConnectionInput(name="CI input", root_id="ci", folder="input"))
+          out = hub.connection(ConnectionInput(name="CI output", root_id="ci", folder="output", kind="archive"))
+          (root / "agent.json").write_text(json.dumps(dict(name="Acceptance orders", workspace_id="station-ci", recipe="orders", instructions="Check sample orders", source_id=src["id"], destination_id=out["id"])))
+          PYTHON
+          # Restart with the allowlisted test root; the worker reads the same persisted queue.
+          docker compose stop toolserver
+          STATION_ROOTS='{"ci":{"path":"/data/acceptance","writable":true}}' docker compose up -d --wait toolserver
+          python - <<'PYTHON'
+          import json, time, subprocess
+          from urllib.request import Request, urlopen
+          base = "http://127.0.0.1:5173/api/service/v1/hub"
+          def call(path, body=None):
+              req = Request(base + path, data=json.dumps(body).encode() if body is not None else None, headers={"Content-Type":"application/json"})
+              with urlopen(req) as response: return json.load(response)
+          body = json.loads(subprocess.check_output(["docker", "compose", "exec", "-T", "toolserver", "cat", "/data/acceptance/agent.json"]))
+          agent = call("/agents", body)
+          run = call("/agents/" + agent["id"] + "/runs", {"report_date":"2026-12-11"})
+          for _ in range(30):
+              run = call("/runs/" + run["id"])
+              if run["status"] not in {"queued", "running"}: break
+              time.sleep(1)
+          assert run["status"] == "needs_review", run
+          assert run["result"]["totals"] == {"USD":"37.50"}, run
+          approved = call("/runs/" + run["id"] + "/approve", {})
+          assert approved["status"] == "succeeded" and approved["published_file"].endswith(".docx")
+          with urlopen(base + "/runs/" + run["id"] + "/document") as response:
+              assert response.read(2) == b"PK"
           PYTHON
       - if: always()
         run: docker compose logs --tail 80

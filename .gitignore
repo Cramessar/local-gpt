@@ -50,3 +50,7 @@ Thumbs.db
 .pytest_cache/
 .ruff_cache/
 .coverage
+
+# Local folder mounts and runtime secrets
+compose.folders.yml
+station.key

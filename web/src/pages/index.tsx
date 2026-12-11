@@ -1,1558 +1,1276 @@
 import Head from "next/head";
-import { useEffect, useRef, useState } from "react";
-import ChatWorkspace from "../components/ChatWorkspace";
+import { useEffect, useState } from "react";
 import {
-  ArrowDownToLine,
+  Activity,
   Archive,
-  BookOpen,
-  Check,
-  ChevronDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Bot,
+  CheckCircle2,
   ChevronRight,
+  Clock3,
+  Cloud,
   FileText,
-  FlaskConical,
-  FolderPlus,
-  Layers3,
-  LoaderCircle,
+  FolderOpen,
+  HardDrive,
+  LayoutDashboard,
   Menu,
-  MessageSquare,
+  MoreHorizontal,
+  Pause,
+  Pencil,
+  Play,
+  PlugZap,
   Plus,
-  RefreshCw,
   Search,
-  Server,
   Settings2,
   ShieldCheck,
-  Terminal,
+  Sparkles,
   Trash2,
-  Upload,
   X,
-  Zap,
 } from "lucide-react";
-import * as api from "../lib/client";
-import { exportRun } from "../lib/evidence.mjs";
+import * as api from "../lib/station/client";
+import { agentInput, recipes, scheduleLabel } from "../lib/station/logic.mjs";
 import type {
-  Workspace,
-  DocumentRecord,
+  Agent,
+  HubState,
+  Profile,
+  Recipe,
   Run,
-  Runtime,
-  Check as RetrievalCheck,
-  Evaluation,
-} from "../lib/types";
-
-type View = "investigate" | "knowledge" | "quality" | "runtime";
-const navigation = [
-  { id: "investigate", label: "Chat", icon: MessageSquare },
-  { id: "knowledge", label: "Knowledge", icon: BookOpen },
-  { id: "quality", label: "Quality lab", icon: FlaskConical },
-  { id: "runtime", label: "Runtime", icon: Server },
-] as const;
-const errorMessage = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "Something went wrong. Please try again.";
-const formatDate = (date: string) =>
-  new Date(date.length === 10 ? date + "T00:00:00" : date).toLocaleDateString(
-    "en-US",
-    {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    },
+} from "../lib/station/types";
+import {
+  Empty,
+  Mark,
+  RecipeIcon,
+  Status,
+  readable,
+  stamp,
+} from "../components/station/ui";
+import {
+  AgentWizard,
+  ConnectionDialog,
+  NameDialog,
+  ProfileDialog,
+  SetupDialog,
+} from "../components/station/dialogs";
+import { RunView } from "../components/station/RunView";
+type Page = "overview" | "agents" | "workspaces" | "activity" | "connections";
+const nav: { id: Page; label: string; icon: typeof Bot }[] = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "agents", label: "My agents", icon: Bot },
+  { id: "workspaces", label: "Workspaces", icon: FolderOpen },
+  { id: "activity", label: "Run history", icon: Clock3 },
+  { id: "connections", label: "Connections & models", icon: PlugZap },
+];
+const providerName = {
+  anthropic: "Claude",
+  openai: "OpenAI",
+  ollama: "Ollama",
+};
+export default function StationPage() {
+  const [data, setData] = useState<HubState | null>(null);
+  const [page, setPage] = useState<Page>("overview");
+  const [workspace, setWorkspace] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [wizard, setWizard] = useState<{
+    recipe: Recipe;
+    agent?: Agent;
+  } | null>(null);
+  const [workspaceModal, setWorkspaceModal] = useState(false);
+  const [connectionModal, setConnectionModal] = useState(false);
+  const [profileModal, setProfileModal] = useState<Profile | "new" | null>(
+    null,
   );
-function download(name: string, text: string, type = "text/markdown") {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function Mark() {
-  return (
-    <span className="brand-mark" aria-hidden="true">
-      <Layers3 size={23} strokeWidth={1.7} />
-    </span>
-  );
-}
-function Empty({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="empty">
-      <BookOpen size={26} />
-      <h3>{title}</h3>
-      <p>{text}</p>
-    </div>
-  );
-}
-
-export default function Home() {
-  const [view, setView] = useState<View>("investigate"),
-    [spaces, setSpaces] = useState<Workspace[]>([]),
-    [workspace, setWorkspace] = useState(""),
-    [docs, setDocs] = useState<DocumentRecord[]>([]),
-    [saved, setSaved] = useState<Run[]>([]),
-    [runtime, setRuntime] = useState<Runtime | null>(null);
-  const [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
-    [notice, setNotice] = useState(""),
-    [sidebar, setSidebar] = useState(false),
-    [question, setQuestion] = useState(""),
-    [format, setFormat] = useState("answer"),
-    [mode, setMode] = useState("evidence"),
-    [provider, setProvider] = useState(api.DEMO ? "demo" : "ollama"),
-    [model, setModel] = useState(api.DEMO ? "Sample response" : ""),
-    [selected, setSelected] = useState<string[]>([]),
-    [navCollapsed, setNavCollapsed] = useState(false),
-    [conversationQuery, setConversationQuery] = useState("");
-  const [thread, setThread] = useState<Run[]>([]),
-    [evidenceOpen, setEvidenceOpen] = useState(false),
-    [evidenceId, setEvidenceId] = useState<string | null>(null),
-    [run, setRun] = useState<Run | null>(null),
-    [busy, setBusy] = useState(false),
-    [stage, setStage] = useState(""),
-    [activeSource, setActiveSource] = useState<string | null>(null),
-    [detail, setDetail] = useState<DocumentRecord | null>(null),
-    [newSpace, setNewSpace] = useState(false),
-    [spaceName, setSpaceName] = useState(""),
-    [docQuery, setDocQuery] = useState(""),
-    [working, setWorking] = useState(false),
-    [confirmDelete, setConfirmDelete] = useState<DocumentRecord | null>(null),
-    [checks, setChecks] = useState<RetrievalCheck[]>([]),
-    [checkQuestion, setCheckQuestion] = useState(""),
-    [checkDocs, setCheckDocs] = useState<string[]>([]),
-    [evaluation, setEvaluation] = useState<Evaluation | null>(null);
-  const controller = useRef<AbortController | null>(null),
-    uploadRef = useRef<HTMLInputElement>(null),
-    generation = useRef(0),
-    workspaceChecks = useRef<Record<string, RetrievalCheck[]>>({});
-  function updateChecks(next: RetrievalCheck[]) {
-    workspaceChecks.current[workspace] = next;
-    setChecks(next);
-  }
-  const space = spaces.find((w) => w.id === workspace),
-    currentDocs = docs.filter((d) => d.status === "current"),
-    examples = api.suggested(workspace),
-    models =
-      runtime?.providers.flatMap((p) =>
-        p.models.map((m) => ({ ...m, provider: p.id })),
-      ) || [],
-    filteredDocs = docs.filter((d) =>
-      (d.title + " " + d.filename)
-        .toLowerCase()
-        .includes(docQuery.toLowerCase()),
-    );
-  async function refresh(id = workspace) {
-    if (!id) return;
-    const [nextDocs, nextSaved] = await Promise.all([
-      api.documents(id),
-      api.runs(id),
-    ]);
-    setDocs(nextDocs);
-    setSaved(nextSaved);
-  }
-  async function loadRuntime() {
-    try {
-      const next = await api.runtime();
-      setRuntime(next);
-      const first = next.providers.find((p) => p.models.length);
-      if (first) {
-        setProvider(first.id);
-        setModel(first.models[0].id);
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
+  const [setup, setSetup] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const refresh = async () => setData(await api.getState());
   useEffect(() => {
-    let live = true;
-    Promise.all([api.workspaces(), api.runtime()])
-      .then(([nextSpaces, nextRuntime]) => {
-        if (!live) return;
-        setSpaces(nextSpaces);
-        setWorkspace(nextSpaces[0]?.id || "");
-        setRuntime(nextRuntime);
-        const first = nextRuntime.providers.find((p) => p.models.length);
-        if (first) {
-          setProvider(first.id);
-          setModel(first.models[0].id);
-        }
-      })
-      .catch((e) => live && setError(errorMessage(e)))
-      .finally(() => live && setLoading(false));
-    return () => {
-      live = false;
-      controller.current?.abort();
-    };
+    refresh().catch((e) => setError(e.message));
   }, []);
-  useEffect(() => {
-    if (!workspace) return;
-    let live = true;
-    generation.current++;
-    controller.current?.abort();
-    setBusy(false);
-    setRun(null);
-    setThread([]);
-    setEvidenceId(null);
-    setEvidenceOpen(false);
-    setQuestion("");
-    setSelected([]);
-    setActiveSource(null);
-    setDetail(null);
-    setEvaluation(null);
-    setDocs([]);
-    setSaved([]);
-    setConversationQuery("");
-    setChecks(
-      workspaceChecks.current[workspace] ||
-        api
-          .suggested(workspace)
-          .map((q) => ({ question: q.question, expected: q.expected })),
-    );
-    setCheckDocs([]);
-    setLoading(true);
-    Promise.all([api.documents(workspace), api.runs(workspace)])
-      .then(([d, r]) => {
-        if (live) {
-          setDocs(d);
-          setSaved(r);
-        }
-      })
-      .catch((e) => live && setError(errorMessage(e)))
-      .finally(() => live && setLoading(false));
-    return () => {
-      live = false;
-    };
-  }, [workspace]);
-  useEffect(() => {
-    if (!newSpace && !detail && !confirmDelete) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const dialog = document.querySelector<HTMLElement>(
-      '[role="dialog"], [role="alertdialog"]',
-    );
-    const focusable = () =>
-      Array.from(
-        dialog?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]',
-        ) || [],
-      );
-    focusable()[0]?.focus();
-    function key(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setNewSpace(false);
-        setDetail(null);
-        setConfirmDelete(null);
-      }
-      if (event.key === "Tab") {
-        const items = focusable();
-        const first = items[0],
-          last = items[items.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
-      }
-    }
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("keydown", key);
-      previous?.focus();
-    };
-  }, [newSpace, detail, confirmDelete]);
-  function navigate(next: View) {
-    setView(next);
-    setSidebar(false);
-    setNotice("");
-  }
-  function newInvestigation() {
-    if (busy || working) return;
-    setRun(null);
-    setThread([]);
-    setEvidenceId(null);
-    setEvidenceOpen(false);
-    setQuestion("");
-    setActiveSource(null);
-    navigate("investigate");
-    setTimeout(() => document.getElementById("chat-question")?.focus(), 0);
-  }
-  async function action(work: () => Promise<void>) {
-    setError("");
-    setWorking(true);
-    try {
-      await work();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setWorking(false);
-    }
-  }
-  const messages = [...thread, ...(run ? [run] : [])];
-  const evidenceRun =
-    messages.find((item) => item.id === evidenceId) ||
-    run ||
-    thread.at(-1) ||
-    null;
-  const parents = new Set(saved.map((item) => item.parent_run_id));
-  const conversations = saved.filter((item) => !parents.has(item.id));
-  const filteredConversations = conversations.filter((item) =>
-    `${item.conversation_title || item.question} ${item.question}`
-      .toLowerCase()
-      .includes(conversationQuery.toLowerCase()),
+  const hasPending = data?.runs.some((r) =>
+    ["queued", "running"].includes(r.status),
   );
-  async function openConversation(item: Run) {
-    if (busy || working) return;
-    await action(async () => {
-      const turns = await api.thread(workspace, item.id);
-      setThread(turns.slice(0, -1));
-      setRun(turns.at(-1) || null);
-      setQuestion("");
-      setEvidenceId(item.id);
-      setActiveSource(item.sources[0]?.citation || null);
-      navigate("investigate");
-    });
-  }
-  function editMessage(index: number) {
-    setQuestion(messages[index].question);
-    setThread(messages.slice(0, index));
-    setRun(null);
-    setEvidenceId(null);
-    setEvidenceOpen(false);
-    setNotice(
-      "Your edit starts a new branch. The original stays in recent conversations.",
+  useEffect(() => {
+    if (api.DEMO || !hasPending) return;
+    const timer = setInterval(
+      () => refresh().catch((e) => setError(e.message)),
+      2000,
     );
-  }
-  async function start(query = question, history = messages) {
-    if (busy || working || !query.trim() || !workspace) return;
-    if (history.length >= 50) {
-      setError(
-        "This conversation has reached 50 turns. Start a new chat to continue.",
-      );
-      return;
-    }
-    if (
-      history.length &&
-      !["complete", "no_evidence"].includes(history.at(-1)!.status)
-    ) {
-      setError("Retry or edit the incomplete answer before continuing.");
-      return;
-    }
-    if (!api.DEMO && !model) {
-      setError(
-        "Connect a model in Runtime before generating an answer. You can still upload documents and test retrieval.",
-      );
-      return;
-    }
-    const epoch = ++generation.current;
-    const control = new AbortController();
-    controller.current = control;
+    return () => clearInterval(timer);
+  }, [hasPending]);
+  async function act(action: () => Promise<unknown>, message = "") {
     setBusy(true);
     setError("");
     setNotice("");
-    setThread(history);
-    setRun(null);
-    setEvidenceId(null);
-    setActiveSource(null);
-    setStage("Retrieving evidence");
-    setQuestion("");
-    let receivedEvidence = false;
-    setView("investigate");
     try {
-      await api.generate(
-        {
-          workspace_id: workspace,
-          question: query.trim(),
-          provider,
-          model,
-          mode,
-          format,
-          document_ids: selected,
-          parent_run_id: history.at(-1)?.id || null,
-        },
-        (event) => {
-          if (epoch !== generation.current) return;
-          if (event.type === "evidence") {
-            receivedEvidence = true;
-            setRun({ ...event, answer: "", status: "running" });
-            setActiveSource(event.sources[0]?.citation || null);
-          }
-          if (event.type === "stage")
-            setStage(
-              api.DEMO ? "Playing sample response" : "Generating answer",
-            );
-          if (event.type === "delta")
-            setRun((previous) =>
-              previous
-                ? { ...previous, answer: previous.answer + event.text }
-                : previous,
-            );
-          if (event.type === "error") setError(event.message);
-          if (event.type === "done") {
-            setRun(event.run);
-            setStage("");
-          }
-        },
-        control.signal,
-      );
+      await action();
+      await refresh();
+      if (message) setNotice(message);
     } catch (e) {
-      if (epoch === generation.current) {
-        if (!receivedEvidence) setQuestion(query);
-        if (e instanceof Error && e.name === "AbortError") {
-          setRun((previous) =>
-            previous
-              ? {
-                  ...previous,
-                  status: "cancelled",
-                  error: "Stopped before completion.",
-                }
-              : previous,
-          );
-          setNotice("Stopped. The partial answer is marked incomplete.");
-        } else {
-          setError(errorMessage(e));
-          setRun((previous) =>
-            previous
-              ? { ...previous, status: "error", error: errorMessage(e) }
-              : previous,
-          );
-        }
-      }
+      setError(
+        e instanceof Error ? e.message : "Something went wrong. Try again.",
+      );
     } finally {
-      if (epoch === generation.current) {
-        setBusy(false);
-        setStage("");
-        try {
-          setSaved(await api.runs(workspace));
-        } catch {}
-      }
+      setBusy(false);
     }
   }
-  function chooseSource(item: Run, citation?: string) {
-    setEvidenceId(item.id);
-    setActiveSource(citation || item.sources[0]?.citation || null);
-    setEvidenceOpen(true);
+  function navigate(to: Page, space = "") {
+    setNotice("");
+    setError("");
+    setPage(to);
+    setWorkspace(space);
+    setSelected(null);
+    setRunId(null);
+    setQuery("");
+    setMenu(false);
   }
-  async function uploadFiles(files: FileList | null) {
-    if (!files?.length) return;
-    await action(async () => {
-      const notes = [];
-      for (const file of Array.from(files)) {
-        const result = await api.upload(workspace, file);
-        notes.push(
-          result.duplicate
-            ? `${file.name} is already indexed.`
-            : `${file.name} added.`,
-        );
-        if (result.warnings?.length) notes.push(...result.warnings);
-      }
-      await refresh();
-      setNotice(notes.join(" "));
+  async function run(agent: Agent) {
+    await act(async () => {
+      const created = await api.runAgent(agent.id);
+      setRunId(created.id);
+      setSelected(null);
+      setPage("activity");
     });
-    if (uploadRef.current) uploadRef.current.value = "";
   }
-  async function showDocument(document: DocumentRecord) {
-    await action(async () =>
-      setDetail(await api.getDocument(workspace, document.id)),
+  function openRun(run: Run) {
+    setRunId(run.id);
+    setSelected(null);
+    setPage("activity");
+  }
+  const agent = data?.agents.find((a) => a.id === selected);
+  const currentRun = data?.runs.find((r) => r.id === runId);
+  const agents =
+    data?.agents.filter(
+      (a) =>
+        (!workspace || a.workspace_id === workspace) &&
+        (a.name + " " + a.instructions)
+          .toLowerCase()
+          .includes(query.toLowerCase()),
+    ) || [];
+  const runs =
+    data?.runs.filter(
+      (r) =>
+        (!workspace || r.workspace_id === workspace) &&
+        r.agent_name.toLowerCase().includes(query.toLowerCase()),
+    ) || [];
+  const review = runs.filter((r) => r.status === "needs_review");
+  const enabled = agents.filter((a) => a.enabled);
+  const heading =
+    agent?.name ||
+    currentRun?.agent_name ||
+    (workspace
+      ? data?.workspaces.find((w) => w.id === workspace)?.name
+      : nav.find((n) => n.id === page)?.label);
+
+  function agentCard(item: Agent) {
+    const last = data!.runs.find((r) => r.agent_id === item.id);
+    const profile = data!.profiles.find((p) => p.id === item.profile_id);
+    return (
+      <article className="st-agent-card" key={item.id}>
+        <div className="st-card-top">
+          <RecipeIcon recipe={item.recipe} />
+          <Status
+            value={
+              item.schedule.kind === "manual"
+                ? "ready"
+                : item.enabled
+                  ? "scheduled"
+                  : "paused"
+            }
+          />
+          <button
+            className="st-icon"
+            aria-label={`Open ${item.name} settings`}
+            onClick={() => {
+              setSelected(item.id);
+              setRunId(null);
+            }}
+          >
+            <MoreHorizontal size={20} />
+          </button>
+        </div>
+        <button
+          className="st-card-title"
+          onClick={() => {
+            setSelected(item.id);
+            setRunId(null);
+          }}
+        >
+          <h3>{item.name}</h3>
+        </button>
+        <p className="st-agent-desc">{recipes[item.recipe].description}</p>
+        <div className="st-agent-meta">
+          <span>
+            <FolderOpen size={14} />
+            {data!.workspaces.find((w) => w.id === item.workspace_id)?.name}
+          </span>
+          <span>
+            {profile ? (
+              profile.provider === "ollama" ? (
+                <HardDrive size={14} />
+              ) : (
+                <Cloud size={14} />
+              )
+            ) : (
+              <ShieldCheck size={14} />
+            )}{" "}
+            {profile ? providerName[profile.provider] : "No AI needed"}
+          </span>
+        </div>
+        <div className="st-card-schedule">
+          <Clock3 size={14} />
+          <span>{scheduleLabel(item.schedule)}</span>
+        </div>
+        <div className="st-card-bottom">
+          <span>
+            {last
+              ? last.status === "needs_review"
+                ? "A report is ready to review"
+                : api.DEMO
+                  ? "Sample run available"
+                  : `Last run: ${readable(last.status)}`
+              : "Ready for its first run"}
+          </span>
+          <button
+            className="st-run-button"
+            disabled={
+              busy ||
+              data!.runs.some(
+                (r) =>
+                  r.agent_id === item.id &&
+                  ["queued", "running"].includes(r.status),
+              )
+            }
+            onClick={() => run(item)}
+            aria-label={`Run ${item.name}`}
+          >
+            <Play size={13} fill="currentColor" />
+            Run
+          </button>
+        </div>
+      </article>
     );
   }
-  function titleOf(id: string) {
-    return docs.find((d) => d.id === id)?.title || id;
+  function runRows(items: Run[]) {
+    return (
+      <div className="st-run-list">
+        {items.map((item) => (
+          <button
+            key={item.id}
+            className="st-run-row"
+            onClick={() => openRun(item)}
+          >
+            <RecipeIcon recipe={item.recipe} small />
+            <span>
+              <strong>{item.agent_name}</strong>
+              <small>
+                {stamp(item.created_at)} ·{" "}
+                {item.sample ? "Sample run" : readable(item.trigger)}
+              </small>
+            </span>
+            <Status value={item.status} />
+            <ChevronRight size={16} />
+          </button>
+        ))}
+      </div>
+    );
   }
+
   return (
     <>
       <Head>
-        <title>LocalGPT · Evidence workspace</title>
+        <title>Automation Station · Your agents, at home</title>
         <meta
           name="description"
-          content="A private research and troubleshooting workspace. Ask across documents, inspect source evidence, and test retrieval."
+          content="A local-first home for helpful agents. Connect folders, choose models, schedule work and review the results."
         />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="theme-color" content="#0c111b" />
-        <link
-          rel="icon"
-          href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%230c111b'/%3E%3Cpath d='M10 15l10-6 10 6-10 6zM10 21l10 6 10-6M10 27l10 6 10-6' fill='none' stroke='%2364e1e8' stroke-width='2'/%3E%3C/svg%3E"
-        />
+        <meta name="theme-color" content="#10151e" />
       </Head>
-      <a className="skip-link" href="#main">
-        Skip to workspace
-      </a>
-      <div
-        className={`shell ${view === "investigate" ? "chat-view" : ""} ${navCollapsed ? "nav-collapsed" : ""}`}
-      >
-        {sidebar && (
+      <div className={`station st-app ${menu ? "menu-open" : ""}`}>
+        {menu && (
           <button
-            className="scrim"
+            className="st-menu-scrim"
             aria-label="Close navigation"
-            onClick={() => setSidebar(false)}
+            onClick={() => setMenu(false)}
           />
         )}
-        <aside
-          className={"sidebar " + (sidebar ? "open" : "")}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setSidebar(false);
-          }}
-        >
-          <button className="brand" onClick={() => navigate("investigate")}>
+        <aside className="st-sidebar">
+          <button className="st-brand" onClick={() => navigate("overview")}>
             <Mark />
             <span>
-              LocalGPT<small>THE EVIDENCE WORKSPACE</small>
+              automation
+              <span>
+                station<span className="st-brand-dot">.</span>
+              </span>
             </span>
           </button>
-          <div className="workspace-picker">
-            <span className="eyebrow">WORKSPACE</span>
-            <div className="select-wrap">
-              <span className="workspace-dot" />
-              <select
-                aria-label="Workspace"
-                value={workspace}
-                disabled={busy || working}
-                onChange={(e) => setWorkspace(e.target.value)}
-              >
-                {!spaces.length && <option value="">Create a workspace</option>}
-                {spaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={15} />
-            </div>
+          <div className="st-station-picker">
+            <span className="st-avatar">CS</span>
+            <span>
+              Personal station
+              <small>{api.DEMO ? "INTERACTIVE DEMO" : "LOCAL WORKSPACE"}</small>
+            </span>
+            <ShieldCheck size={16} />
           </div>
-          <button
-            className="new-investigation"
-            disabled={busy || working || !workspace}
-            onClick={newInvestigation}
-          >
-            <Plus size={17} />
-            New chat
-          </button>
+          <p className="st-nav-label">YOUR STATION</p>
           <nav aria-label="Main navigation">
-            {navigation.map((item) => (
+            {nav.map(({ id, label, icon: Icon }) => (
               <button
-                key={item.id}
-                className={"nav-item " + (view === item.id ? "selected" : "")}
-                aria-current={view === item.id ? "page" : undefined}
-                onClick={() => navigate(item.id)}
+                key={id}
+                className={page === id && !workspace ? "active" : ""}
+                onClick={() => navigate(id)}
               >
-                <item.icon size={18} />
-                {item.label}
-                {item.id === "knowledge" && (
-                  <span className="count">{docs.length}</span>
-                )}
-                {item.id === "quality" && (
-                  <span className="nav-tag">CHECKS</span>
-                )}
+                <Icon size={18} />
+                <span>{label}</span>
+                {id === "activity" &&
+                  !!data?.runs.filter((r) => r.status === "needs_review")
+                    .length && (
+                    <b>
+                      {
+                        data.runs.filter((r) => r.status === "needs_review")
+                          .length
+                      }
+                    </b>
+                  )}
               </button>
             ))}
           </nav>
-          <div className="saved-heading">
-            <span className="eyebrow">CONVERSATIONS</span>
-            <span>{conversations.length}</span>
+          <div className="st-workspace-label">
+            <p className="st-nav-label">WORKSPACES</p>
+            <button
+              className="st-icon"
+              aria-label="Create workspace"
+              onClick={() => setWorkspaceModal(true)}
+            >
+              <Plus size={16} />
+            </button>
           </div>
-          {!!saved.length && (
-            <label className="conversation-search">
-              <Search size={14} />
-              <input
-                aria-label="Search conversations"
-                placeholder="Search conversations"
-                value={conversationQuery}
-                onChange={(e) => setConversationQuery(e.target.value)}
-              />
-            </label>
-          )}
-          <div className="saved-list">
-            {filteredConversations.map((item) => (
+          <div className="st-space-nav">
+            {data?.workspaces.map((space, i) => (
               <button
-                key={item.id}
-                disabled={busy || working}
-                title={item.question}
-                className={run?.id === item.id ? "active" : ""}
-                onClick={() => openConversation(item)}
+                key={space.id}
+                className={workspace === space.id ? "active" : ""}
+                onClick={() => navigate("agents", space.id)}
               >
-                <MessageSquare size={14} />
-                <span>
-                  {item.conversation_title || item.question}
-                  <small>
-                    {item.parent_run_id ? "Updated" : "Started"} ·{" "}
-                    {new Date(item.created_at).toLocaleString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                      second: "2-digit",
-                    })}
-                  </small>
-                </span>
+                <i className={i % 2 ? "violet" : "mint"} />
+                <span>{space.name}</span>
+                <small>
+                  {
+                    data.agents.filter((a) => a.workspace_id === space.id)
+                      .length
+                  }
+                </small>
               </button>
             ))}
-            {!conversations.length && (
-              <p>Your conversations will appear here.</p>
-            )}
-            {!!conversations.length && !filteredConversations.length && (
-              <p>No matching conversations.</p>
-            )}
           </div>
-          <div className="sidebar-bottom">
-            <div className="private-note">
-              <ShieldCheck size={17} />
+          <div className="st-sidebar-bottom">
+            <a href="/research">
+              <Sparkles size={17} />
+              Research & chat
+              <ArrowUpRight size={14} />
+            </a>
+            <button onClick={() => setSetup(true)}>
+              <HardDrive size={17} />
+              Run on your machine
+              <ArrowUpRight size={14} />
+            </button>
+            <div className="st-local-note">
+              <span className="st-online-dot" />
               <div>
                 {api.DEMO
-                  ? "Browser-only sample data"
-                  : "Your workspace. Your runtime."}
+                  ? "A preview of your station"
+                  : "Your machine. Your workspace."}
                 <small>
                   {api.DEMO
-                    ? "No model requests in this preview"
-                    : "Local storage · explicit providers"}
+                    ? "Sample data · no live connections"
+                    : "Folders stay under your control"}
                 </small>
               </div>
             </div>
-            <button
-              className="subtle"
-              disabled={busy || working}
-              onClick={() => setNewSpace(true)}
-            >
-              <FolderPlus size={16} />
-              Create workspace
-            </button>
-            <a
-              href="https://github.com/Cramessar/local-gpt"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Built by Chris Ramessar
-            </a>
           </div>
         </aside>
-        <div className="main-shell">
-          <header className="topbar">
-            <div className="breadcrumb">
+        <div className="st-main">
+          <header className="st-topbar">
+            <div>
               <button
-                className="icon-button desktop-menu"
-                aria-label={
-                  navCollapsed ? "Expand navigation" : "Collapse navigation"
-                }
-                aria-expanded={!navCollapsed}
-                onClick={() => setNavCollapsed(!navCollapsed)}
-              >
-                <Menu size={20} />
-              </button>
-              <button
-                className="icon-button mobile-menu"
+                className="st-icon st-mobile-menu"
                 aria-label="Open navigation"
-                aria-expanded={sidebar}
-                onClick={() => setSidebar(true)}
+                onClick={() => setMenu(true)}
               >
-                <Menu size={20} />
+                <Menu size={21} />
               </button>
-              <span className="muted">Workspace</span>
-              <ChevronRight size={14} />
-              <strong>{space?.name || "LocalGPT"}</strong>
+              <span className="st-breadcrumb">Your station</span>
+              <ChevronRight size={13} />
+              <strong>{heading}</strong>
             </div>
-            <div className="top-status">
-              <span className="status-dot" />
-              {api.DEMO ? "Interactive preview" : "Local workspace"}
-              {view === "investigate" && (
-                <button
-                  className="sources-toggle"
-                  aria-expanded={evidenceOpen}
-                  onClick={() => setEvidenceOpen(!evidenceOpen)}
-                >
-                  <BookOpen size={15} />
-                  Sources
-                </button>
-              )}
+            <div>
+              <span className="st-preview-pill">
+                {api.DEMO ? "DEMO" : "LOCAL"}
+              </span>
+              <button
+                className="st-icon"
+                title="Setup guide"
+                aria-label="Open setup guide"
+                onClick={() => setSetup(true)}
+              >
+                <Settings2 size={18} />
+              </button>
+              <span className="st-avatar small">CR</span>
             </div>
           </header>
-          {api.DEMO && (
-            <div className="demo-banner">
-              <FlaskConical size={15} />
-              <span>
-                <strong>Demo mode.</strong> Fictional documents, real retrieval.
-                Sample answers are labeled. No AI model is connected.
-              </span>
-              <button onClick={() => navigate("runtime")}>Run locally</button>
-            </div>
-          )}
-          <main id="main">
+          <main className="st-content">
             {error && (
-              <div className="alert error" role="alert">
+              <div className="st-alert error" role="alert">
                 <span>{error}</span>
-                <button aria-label="Dismiss error" onClick={() => setError("")}>
-                  <X size={16} />
+                <button
+                  className="st-icon"
+                  aria-label="Dismiss error"
+                  onClick={() => setError("")}
+                >
+                  <X size={17} />
                 </button>
               </div>
             )}
             {notice && (
-              <div className="alert notice" role="status">
+              <div className="st-alert" role="status">
+                <CheckCircle2 size={18} />
                 <span>{notice}</span>
                 <button
-                  aria-label="Dismiss message"
+                  className="st-icon"
+                  aria-label="Dismiss notice"
                   onClick={() => setNotice("")}
                 >
-                  <X size={16} />
+                  <X size={17} />
                 </button>
               </div>
             )}
-            {loading ? (
-              <div className="loading">
-                <LoaderCircle className="spin" />
-                <span>Opening your workspace…</span>
-              </div>
-            ) : !workspace ? (
-              <div className="onboarding">
-                <div className="eyebrow accent">WELCOME TO LOCALGPT</div>
-                <h1>
-                  Make your knowledge
-                  <br />
-                  work together.
-                </h1>
-                <p>
-                  Create a workspace for your documents, or explore a fictional
-                  API incident to see how evidence becomes an investigation.
-                </p>
-                <div className="button-row">
-                  <button className="primary" onClick={() => setNewSpace(true)}>
-                    <Plus size={16} />
-                    Create workspace
-                  </button>
-                  <button
-                    className="secondary"
-                    disabled={working}
-                    onClick={() =>
-                      action(async () => {
-                        await api.seed();
-                        const list = await api.workspaces();
-                        setSpaces(list);
-                        setWorkspace(list[0]?.id || "");
-                      })
-                    }
-                  >
-                    Load sample investigation
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                {view === "investigate" && (
-                  <ChatWorkspace
-                    messages={messages}
-                    question={question}
-                    setQuestion={setQuestion}
-                    busy={busy}
-                    working={working}
-                    stage={stage}
-                    docs={docs}
-                    selected={selected}
-                    setSelected={setSelected}
-                    format={format}
-                    setFormat={setFormat}
-                    mode={mode}
-                    setMode={setMode}
-                    provider={provider}
-                    model={model}
-                    models={models}
-                    setModel={(p, m) => {
-                      setProvider(p);
-                      setModel(m);
-                    }}
-                    examples={examples}
-                    evidenceOpen={evidenceOpen}
-                    setEvidenceOpen={setEvidenceOpen}
-                    evidenceRun={evidenceRun}
-                    citation={activeSource}
-                    onSubmit={() => start()}
-                    onStop={() => controller.current?.abort()}
-                    onRetry={(index) =>
-                      start(messages[index].question, messages.slice(0, index))
-                    }
-                    onEdit={editMessage}
-                    onSource={chooseSource}
-                    onCopy={(item) =>
-                      action(async () => {
-                        await navigator.clipboard.writeText(exportRun(item));
-                        setNotice("Answer copied with source evidence.");
-                      })
-                    }
-                    onExport={(item) =>
-                      download("localgpt-answer.md", exportRun(item))
-                    }
-                    onFiles={uploadFiles}
-                    onKnowledge={() => navigate("knowledge")}
-                  />
-                )}
-                {view === "knowledge" && (
-                  <section className="page-section">
-                    <div className="page-heading">
-                      <div>
-                        <div className="eyebrow accent">
-                          THE CONTEXT BEHIND YOUR ANSWERS
-                        </div>
-                        <h1>Knowledge</h1>
-                        <p>
-                          Keep the useful sources close. Retire the ones that no
-                          longer apply.
-                        </p>
-                      </div>
-                      <button
-                        className="primary"
-                        disabled={working}
-                        onClick={() => uploadRef.current?.click()}
-                      >
-                        <Upload size={16} />
-                        Add documents
-                      </button>
-                    </div>
-                    <input
-                      className="sr-only"
-                      ref={uploadRef}
-                      type="file"
-                      multiple
-                      accept={
-                        api.DEMO
-                          ? ".txt,.md,.csv,.json,.log"
-                          : ".pdf,.docx,.txt,.md,.csv,.json,.log"
-                      }
-                      onChange={(e) => uploadFiles(e.target.files)}
-                    />
-                    <div className="knowledge-stats">
-                      <div>
-                        <span>ACTIVE KNOWLEDGE</span>
-                        <strong>
-                          {currentDocs.length}
-                          <small>documents</small>
-                        </strong>
-                      </div>
-                      <div>
-                        <span>RETRIEVABLE PASSAGES</span>
-                        <strong>
-                          {currentDocs.reduce((n, d) => n + (d.chunks || 0), 0)}
-                          <small>in this workspace</small>
-                        </strong>
-                      </div>
-                      <div>
-                        <span>ARCHIVED SOURCES</span>
-                        <strong>
-                          {docs.length - currentDocs.length}
-                          <small>excluded from retrieval</small>
-                        </strong>
-                      </div>
-                    </div>
-                    <div
-                      className="dropzone"
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (!working) uploadFiles(e.dataTransfer.files);
-                      }}
-                    >
-                      <Upload size={22} />
-                      <div>
-                        <strong>
-                          Drop documents here, or{" "}
-                          <button
-                            className="inline-link"
-                            disabled={working}
-                            onClick={() => uploadRef.current?.click()}
-                          >
-                            browse files
-                          </button>
-                        </strong>
-                        <p>
-                          {api.DEMO
-                            ? "TXT, Markdown, CSV, JSON, LOG · up to 2 MB · stored in this browser"
-                            : "PDF, DOCX, TXT, Markdown, CSV, JSON, LOG · up to 10 MB · extracted on your server"}
-                        </p>
-                      </div>
-                      {working && <LoaderCircle className="spin" size={18} />}
-                    </div>
-                    <div className="table-toolbar">
-                      <h2>
-                        Source library{" "}
-                        <span className="count">{docs.length}</span>
-                      </h2>
-                      <label className="search-field">
-                        <Search size={16} />
-                        <input
-                          aria-label="Search documents"
-                          placeholder="Find a document…"
-                          value={docQuery}
-                          onChange={(e) => setDocQuery(e.target.value)}
-                        />
-                      </label>
-                    </div>
-                    <div className="document-list">
-                      <div className="document-row table-head">
-                        <span>DOCUMENT</span>
-                        <span>STATUS</span>
-                        <span>UPDATED</span>
-                        <span>ACTIONS</span>
-                      </div>
-                      {filteredDocs.map((doc) => (
-                        <div className="document-row" key={doc.id}>
-                          <button
-                            className="document-name"
-                            onClick={() => showDocument(doc)}
-                          >
-                            <span className="file-icon">
-                              <FileText size={19} />
-                            </span>
-                            <span>
-                              <strong>{doc.title}</strong>
-                              <small>
-                                {doc.kind} · {doc.chunks} passages{" "}
-                                {doc.sample ? "· Sample" : ""}
-                              </small>
-                            </span>
-                          </button>
-                          <span
-                            className={
-                              "pill " + (doc.status === "current" ? "good" : "")
-                            }
-                          >
-                            {doc.status === "current" ? "Current" : "Archived"}
-                          </span>
-                          <span className="document-date">
-                            {formatDate(doc.updated_at)}
-                          </span>
-                          <div className="document-actions">
-                            <button
-                              className="icon-button"
-                              title={
-                                doc.status === "current"
-                                  ? "Archive document"
-                                  : "Restore document"
-                              }
-                              aria-label={`${doc.status === "current" ? "Archive" : "Restore"} ${doc.title}`}
-                              disabled={working}
-                              onClick={() =>
-                                action(async () => {
-                                  await api.changeStatus(
-                                    workspace,
-                                    doc.id,
-                                    doc.status === "current"
-                                      ? "superseded"
-                                      : "current",
-                                  );
-                                  await refresh();
-                                  setSelected((ids) =>
-                                    ids.filter((id) => id !== doc.id),
-                                  );
-                                })
-                              }
-                            >
-                              {doc.status === "current" ? (
-                                <Archive size={16} />
-                              ) : (
-                                <RefreshCw size={16} />
-                              )}
-                            </button>
-                            {!api.DEMO && runtime?.embedding_model && (
-                              <button
-                                className="icon-button"
-                                title="Reindex embeddings"
-                                aria-label={`Reindex ${doc.title}`}
-                                disabled={working}
-                                onClick={() =>
-                                  action(async () => {
-                                    await api.reindex(workspace, doc.id);
-                                    setNotice("Semantic index updated.");
-                                  })
-                                }
-                              >
-                                <Zap size={16} />
-                              </button>
-                            )}
-                            <button
-                              className="icon-button danger"
-                              aria-label={`Delete ${doc.title}`}
-                              disabled={working}
-                              onClick={() => setConfirmDelete(doc)}
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      {!filteredDocs.length && (
-                        <Empty
-                          title={
-                            docs.length
-                              ? "No documents match"
-                              : "Start with one good source"
-                          }
-                          text={
-                            docs.length
-                              ? "Try another search."
-                              : "Add a runbook, a technical note, or a policy to make it searchable."
-                          }
-                        />
-                      )}
-                    </div>
-                    <p className="footnote">
-                      Duplicate content is detected within each workspace.
-                      Archiving removes a document from future retrieval. Saved
-                      investigations retain their evidence snapshots.
-                    </p>
-                    <button
-                      className="subtle"
-                      disabled={working}
-                      onClick={() =>
-                        action(async () => {
-                          await api.seed();
-                          await refresh();
-                          setSpaces(await api.workspaces());
-                          setNotice(
-                            "Sample documents are available in Operations handbook and Product decisions.",
-                          );
-                        })
-                      }
-                    >
-                      <RefreshCw size={14} />
-                      Restore sample documents
+            {!data ? (
+              <Empty
+                title={
+                  error
+                    ? "Your station is unavailable"
+                    : "Opening your station…"
+                }
+                detail={
+                  error
+                    ? "Check the local API service, then retry."
+                    : "Getting your agents and workspaces ready."
+                }
+                action={
+                  error && (
+                    <button className="st-primary" onClick={() => act(refresh)}>
+                      Retry
                     </button>
-                  </section>
-                )}
-                {view === "quality" && (
-                  <section className="page-section">
-                    <div className="page-heading">
+                  )
+                }
+              />
+            ) : currentRun ? (
+              <RunView
+                run={currentRun}
+                busy={busy}
+                onBack={() => setRunId(null)}
+                onRerun={(date) =>
+                  act(async () => {
+                    const created = await api.runAgent(
+                      currentRun.agent_id,
+                      date,
+                    );
+                    setRunId(created.id);
+                  })
+                }
+                onReview={(lines) =>
+                  act(
+                    () => api.reviewRun(currentRun.id, lines),
+                    "Line items saved. Totals recalculated.",
+                  )
+                }
+                onApprove={() =>
+                  act(
+                    () => api.approveRun(currentRun.id),
+                    api.DEMO
+                      ? "Sample report approved. No external folder was changed."
+                      : "Report approved.",
+                  )
+                }
+              />
+            ) : agent ? (
+              <>
+                <button className="st-back" onClick={() => setSelected(null)}>
+                  <ArrowLeft size={16} />
+                  All agents
+                </button>
+                <div className="st-page-heading">
+                  <div className="st-detail-title">
+                    <RecipeIcon recipe={agent.recipe} />
+                    <div>
+                      <span className="st-eyebrow">
+                        {recipes[agent.recipe].category} AGENT · VERSION{" "}
+                        {agent.revision}
+                      </span>
+                      <h1>{agent.name}</h1>
+                    </div>
+                  </div>
+                  <div className="st-actions">
+                    <button
+                      className="st-secondary"
+                      onClick={() => setWizard({ recipe: agent.recipe, agent })}
+                    >
+                      <Pencil size={16} />
+                      Edit agent
+                    </button>
+                    <button
+                      className="st-primary"
+                      disabled={busy}
+                      onClick={() => run(agent)}
+                    >
+                      <Play size={16} />
+                      {api.DEMO ? "Try sample run" : "Run now"}
+                    </button>
+                  </div>
+                </div>
+                <div className="st-detail-grid">
+                  <section className="st-panel">
+                    <div className="st-section-heading">
+                      <h2>The job</h2>
+                      <Status
+                        value={
+                          agent.schedule.kind === "manual"
+                            ? "ready"
+                            : agent.enabled
+                              ? "scheduled"
+                              : "paused"
+                        }
+                      />
+                    </div>
+                    <p className="st-task-text">{agent.instructions}</p>
+                    <div className="st-spec-list">
                       <div>
-                        <div className="eyebrow accent">
-                          MAKE THE GAPS VISIBLE
-                        </div>
-                        <h1>Quality lab</h1>
-                        <p>
-                          Does the right question find the right source? Check
-                          it before you trust it.
-                        </p>
+                        <span>Workspace</span>
+                        <strong>
+                          {
+                            data.workspaces.find(
+                              (w) => w.id === agent.workspace_id,
+                            )?.name
+                          }
+                        </strong>
                       </div>
+                      <div>
+                        <span>Source</span>
+                        <strong>
+                          {
+                            data.connections.find(
+                              (c) => c.id === agent.source_id,
+                            )?.name
+                          }
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Output</span>
+                        <strong>
+                          {data.connections.find(
+                            (c) => c.id === agent.destination_id,
+                          )?.name || "Save reports in this app"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Model</span>
+                        <strong>
+                          {data.profiles.find((p) => p.id === agent.profile_id)
+                            ?.name ||
+                            "No AI needed · deterministic file operations"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Schedule</span>
+                        <strong>{scheduleLabel(agent.schedule)}</strong>
+                      </div>
+                      <div>
+                        <span>Next run</span>
+                        <strong>
+                          {api.DEMO
+                            ? "Demo only · runs locally after setup"
+                            : agent.next_run
+                              ? stamp(agent.next_run)
+                              : "Manual or paused"}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="st-note">
+                      <ShieldCheck size={18} />
+                      <p>
+                        {agent.recipe === "archive"
+                          ? "Copies are retained when source files disappear. Source files are never deleted. Files removed before the first successful copy are not recoverable."
+                          : agent.cloud_allowed
+                            ? "This agent may send source document text to its selected cloud provider. Reports need your review before publication."
+                            : "Cloud processing is disabled for this agent. Reports need your review before publication."}
+                      </p>
+                    </div>
+                    <div className="st-actions">
                       <button
-                        className="primary"
-                        disabled={working || !checks.length}
+                        className="st-secondary"
+                        disabled={busy}
                         onClick={() =>
-                          action(async () =>
-                            setEvaluation(
-                              await api.evaluate(workspace, checks),
+                          act(() =>
+                            api.saveAgent(
+                              { ...agentInput(agent), enabled: !agent.enabled },
+                              agent.id,
                             ),
                           )
                         }
                       >
-                        {working ? (
-                          <LoaderCircle className="spin" size={16} />
+                        {agent.enabled ? (
+                          <Pause size={15} />
                         ) : (
-                          <FlaskConical size={16} />
-                        )}
-                        Run {checks.length} checks
+                          <Play size={15} />
+                        )}{" "}
+                        {agent.enabled ? "Pause schedule" : "Enable schedule"}
+                      </button>
+                      <button
+                        className="st-text-button danger"
+                        disabled={busy}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Remove ${agent.name}? Saved reports remain in run history.`,
+                            )
+                          )
+                            act(async () => {
+                              await api.remove("agents", agent.id);
+                              setSelected(null);
+                            });
+                        }}
+                      >
+                        <Trash2 size={15} />
+                        Remove agent
                       </button>
                     </div>
-                    <div className="quality-note">
-                      <ShieldCheck size={22} />
-                      <div>
-                        <strong>
-                          A retrieval check, not an accuracy score.
-                        </strong>
-                        <p>
-                          Each check looks for expected documents in the top six
-                          passages. A passing result does not prove the
-                          generated answer is correct. Empty expectations test
-                          that no evidence is returned.
-                        </p>
-                      </div>
+                  </section>
+                  <section className="st-panel">
+                    <div className="st-section-heading">
+                      <h2>Recent work</h2>
+                      <Activity size={18} />
                     </div>
-                    {evaluation && (
-                      <div className="evaluation-result" role="status">
-                        <div>
-                          <strong>
-                            {evaluation.passed}
-                            <span> / {evaluation.total}</span>
-                          </strong>
-                          <p>retrieval checks passed</p>
-                        </div>
-                        <div className="result-track">
-                          <span
-                            style={{
-                              width: `${evaluation.total ? (evaluation.passed / evaluation.total) * 100 : 0}%`,
-                            }}
-                          />
-                        </div>
+                    {data.runs.some((r) => r.agent_id === agent.id) ? (
+                      runRows(
+                        data.runs
+                          .filter((r) => r.agent_id === agent.id)
+                          .slice(0, 8),
+                      )
+                    ) : (
+                      <Empty
+                        title="Ready when you are"
+                        detail="Try a run and its steps, sources and report will appear here."
+                      />
+                    )}
+                  </section>
+                </div>
+              </>
+            ) : page === "overview" ? (
+              <>
+                <div className="st-hero">
+                  <div>
+                    <div className="st-eyebrow">
+                      <span className="st-online-dot" />A LITTLE LESS BUSYWORK
+                    </div>
+                    <h1>
+                      Your agents.
+                      <br />
+                      <span>A place to call home.</span>
+                    </h1>
+                    <p>
+                      Give the routine a routine. Make room for everything else.
+                    </p>
+                    <button
+                      className="st-primary"
+                      onClick={() => setWizard({ recipe: "orders" })}
+                    >
+                      <Plus size={18} />
+                      Create an agent
+                      <ArrowUpRight size={16} />
+                    </button>
+                  </div>
+                  <div className="st-hero-art" aria-hidden="true">
+                    <div className="st-orbit orbit-one" />
+                    <div className="st-orbit orbit-two" />
+                    <div className="st-orbit-core">
+                      <Mark size="large" />
+                    </div>
+                    <span className="st-orbit-node one">
+                      <Archive size={24} />
+                    </span>
+                    <span className="st-orbit-node two">
+                      <FileText size={24} />
+                    </span>
+                    <span className="st-orbit-node three">
+                      <Sparkles size={22} />
+                    </span>
+                    <span className="st-orbit-label">A FEW GOOD HELPERS.</span>
+                  </div>
+                </div>
+                <div className="st-stats">
+                  <div>
+                    <span>YOUR AGENTS</span>
+                    <strong>
+                      {agents.length.toString().padStart(2, "0")}
+                      <small>purpose-built helpers</small>
+                    </strong>
+                  </div>
+                  <div>
+                    <span>SCHEDULES ENABLED</span>
+                    <strong>
+                      {enabled
+                        .filter((a) => a.schedule.kind !== "manual")
+                        .length.toString()
+                        .padStart(2, "0")}
+                      <small>
+                        {api.DEMO
+                          ? "example schedules"
+                          : "running on your server"}
+                      </small>
+                    </strong>
+                  </div>
+                  <button onClick={() => navigate("activity")}>
+                    <span>
+                      NEEDS YOUR REVIEW
+                      <ArrowUpRight size={15} />
+                    </span>
+                    <strong className={review.length ? "amber" : ""}>
+                      {review.length.toString().padStart(2, "0")}
+                      <small>
+                        {review.length
+                          ? "a human touch, then done"
+                          : "all caught up"}
+                      </small>
+                    </strong>
+                  </button>
+                </div>
+                <div className="st-dashboard-grid">
+                  <div>
+                    <section>
+                      <div className="st-section-heading">
+                        <h2>
+                          Your little team<span>{agents.length}</span>
+                        </h2>
                         <button
-                          className="secondary"
-                          onClick={() =>
-                            download(
-                              "localgpt-retrieval-checks.json",
-                              JSON.stringify(evaluation, null, 2),
-                              "application/json",
-                            )
-                          }
+                          className="st-text-button"
+                          onClick={() => navigate("agents")}
                         >
-                          <ArrowDownToLine size={15} />
-                          Export results
+                          All agents
+                          <ArrowRight size={15} />
                         </button>
                       </div>
-                    )}
-                    <div className="check-list">
-                      {checks.map((check, i) => {
-                        const result = evaluation?.cases[i];
-                        return (
-                          <article className="check-card" key={i}>
-                            <span
-                              className={
-                                "check-state " +
-                                (result
-                                  ? result.passed
-                                    ? "passed"
-                                    : "failed"
-                                  : "")
-                              }
-                            >
-                              {result ? (
-                                result.passed ? (
-                                  <Check size={16} />
-                                ) : (
-                                  <X size={16} />
-                                )
-                              ) : (
-                                String(i + 1).padStart(2, "0")
-                              )}
-                            </span>
-                            <div>
-                              <h3>{check.question}</h3>
-                              <p>
-                                <span>Expected</span>
-                                {check.expected.length ? (
-                                  check.expected.map((id) => (
-                                    <span className="document-tag" key={id}>
-                                      {titleOf(id)}
-                                    </span>
-                                  ))
-                                ) : (
-                                  <span className="document-tag">
-                                    No matching evidence
-                                  </span>
-                                )}
-                              </p>
-                              {result && (
-                                <>
-                                  <p>
-                                    <span>Found</span>
-                                    {result.found.length ? (
-                                      result.found.map((id) => (
-                                        <span className="document-tag" key={id}>
-                                          {titleOf(id)}
-                                        </span>
-                                      ))
-                                    ) : (
-                                      <span className="document-tag">
-                                        No passages
-                                      </span>
-                                    )}
-                                  </p>
-                                  {result.warnings?.map((w) => (
-                                    <p className="inline-warning" key={w}>
-                                      {w}
-                                    </p>
-                                  ))}
-                                </>
-                              )}
-                            </div>
-                            <button
-                              className="icon-button"
-                              aria-label={`Remove check ${i + 1}`}
-                              onClick={() => {
-                                updateChecks(checks.filter((_, n) => n !== i));
-                                setEvaluation(null);
-                              }}
-                            >
-                              <X size={15} />
-                            </button>
-                          </article>
-                        );
-                      })}
-                    </div>
-                    <form
-                      className="add-check"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!checkQuestion.trim()) return;
-                        updateChecks([
-                          ...checks,
-                          {
-                            question: checkQuestion.trim(),
-                            expected: checkDocs,
-                          },
-                        ]);
-                        setCheckQuestion("");
-                        setCheckDocs([]);
-                        setEvaluation(null);
-                      }}
-                    >
-                      <div className="section-label">
-                        ADD YOUR OWN CHECK <span>Up to 30 per run</span>
+                      <div className="st-agent-grid">
+                        {agents.slice(0, 2).map(agentCard)}
                       </div>
-                      <label htmlFor="check-question">Question</label>
-                      <input
-                        id="check-question"
-                        value={checkQuestion}
-                        onChange={(e) => setCheckQuestion(e.target.value)}
-                        placeholder="What should our runbooks be able to answer?"
-                        maxLength={8000}
-                      />
-                      <fieldset>
-                        <legend>
-                          Expected documents{" "}
-                          <span>Leave unchecked to expect no evidence</span>
-                        </legend>
-                        <div className="check-doc-options">
-                          {currentDocs.map((d) => (
-                            <label key={d.id}>
-                              <input
-                                type="checkbox"
-                                checked={checkDocs.includes(d.id)}
-                                onChange={(e) =>
-                                  setCheckDocs(
-                                    e.target.checked
-                                      ? [...checkDocs, d.id]
-                                      : checkDocs.filter((id) => id !== d.id),
-                                  )
-                                }
-                              />
-                              {d.title}
-                            </label>
-                          ))}
-                        </div>
-                      </fieldset>
-                      <button
-                        className="secondary"
-                        disabled={!checkQuestion.trim() || checks.length >= 30}
-                      >
-                        <Plus size={15} />
-                        Add check
-                      </button>
-                      <p className="footnote">
-                        Checks added here last for this session. Export the
-                        results to keep a review record.
+                      {!agents.length && (
+                        <Empty
+                          title="Meet your first helper"
+                          detail="Choose a template below and give it a workspace."
+                        />
+                      )}
+                    </section>
+                    <section className="st-template-section">
+                      <div className="st-section-heading">
+                        <h2>Start with a useful job</h2>
+                        <span className="st-muted">Make it yours</span>
+                      </div>
+                      <div className="st-template-grid">
+                        {(Object.keys(recipes) as Recipe[]).map((key) => (
+                          <button
+                            key={key}
+                            className="st-template"
+                            onClick={() => setWizard({ recipe: key })}
+                          >
+                            <RecipeIcon recipe={key} small />
+                            <h3>
+                              {recipes[key].name}
+                              <ArrowUpRight size={15} />
+                            </h3>
+                            <p>{recipes[key].description}</p>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  </div>
+                  <div className="st-dashboard-side">
+                    <section className="st-panel st-attention">
+                      <div className="st-section-heading">
+                        <h2>A moment of your time</h2>
+                        <span className="st-amber-dot" />
+                      </div>
+                      {review.length ? (
+                        <>
+                          <span className="st-mini-label">READY TO REVIEW</span>
+                          <h3>{review[0].agent_name}</h3>
+                          <p>
+                            {review[0].result.candidates?.some(
+                              (c) => c.review === "pending",
+                            )
+                              ? "One document needs a second look. Check its line items before publishing the daily report."
+                              : "Your agent has a draft ready. Take a look before it leaves the workspace."}
+                          </p>
+                          <button
+                            className="st-secondary"
+                            onClick={() => openRun(review[0])}
+                          >
+                            Review report
+                            <ArrowRight size={16} />
+                          </button>
+                        </>
+                      ) : (
+                        <p>Nothing waiting on you. A good kind of quiet.</p>
+                      )}
+                    </section>
+                    <section className="st-panel st-agenda">
+                      <div className="st-section-heading">
+                        <h2>On the schedule</h2>
+                        <Clock3 size={17} />
+                      </div>
+                      {enabled
+                        .filter((a) => a.schedule.kind !== "manual")
+                        .map((item) => (
+                          <button
+                            key={item.id}
+                            onClick={() => setSelected(item.id)}
+                          >
+                            <span
+                              className={`st-agenda-dot ${recipes[item.recipe].color}`}
+                            />
+                            <span>
+                              <strong>{item.name}</strong>
+                              <small>{scheduleLabel(item.schedule)}</small>
+                            </span>
+                            <ChevronRight size={14} />
+                          </button>
+                        ))}
+                      {!enabled.length && (
+                        <p>Set a schedule when an agent is ready.</p>
+                      )}
+                      <p className="st-small-note">
+                        {api.DEMO
+                          ? "Preview schedules. Nothing runs in the background here."
+                          : "Keep your local server running for scheduled work."}
                       </p>
-                    </form>
-                  </section>
-                )}
-                {view === "runtime" && (
-                  <section className="page-section">
-                    <div className="page-heading">
+                    </section>
+                    <div className="st-model-callout">
                       <div>
-                        <div className="eyebrow accent">
-                          KNOW WHAT IS ACTUALLY RUNNING
-                        </div>
-                        <h1>Runtime</h1>
-                        <p>
-                          Choose your model. Understand the boundary. Keep the
-                          control.
-                        </p>
+                        <ShieldCheck size={17} />
+                        <span>Different jobs. Different brains.</span>
                       </div>
-                      <button className="secondary" onClick={loadRuntime}>
-                        <RefreshCw size={16} />
-                        Refresh status
-                      </button>
-                    </div>
-                    {api.DEMO && (
-                      <div className="quality-note">
-                        <FlaskConical size={23} />
-                        <div>
-                          <strong>
-                            This preview does not run an AI model.
-                          </strong>
-                          <p>
-                            Search runs in your browser. Guided answers use
-                            labeled samples; other questions show source
-                            extracts. Browser documents and saved investigations
-                            stay in this browser profile.
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                    <div className="runtime-grid">
-                      {runtime?.providers.map((p) => (
-                        <article className="runtime-card" key={p.id}>
-                          <div className="runtime-heading">
-                            <span className="runtime-icon">
-                              <Server size={22} />
-                            </span>
-                            <span
-                              className={
-                                "pill " + (p.status === "ready" ? "good" : "")
-                              }
-                            >
-                              {p.status.replaceAll("_", " ")}
-                            </span>
-                          </div>
-                          <h2>{p.name}</h2>
-                          <p>
-                            {p.message ||
-                              (p.id === "demo"
-                                ? "A truthful, interactive product preview."
-                                : p.status === "not_configured"
-                                  ? "Set OPENAI_BASE_URL on the API server for vLLM, LM Studio or another compatible runtime."
-                                  : "Models are discovered from your configured runtime.")}
-                          </p>
-                          <div className="model-list">
-                            {p.models.map((m) => (
-                              <div key={m.id}>
-                                <span className="status-dot" />
-                                <strong>{m.id}</strong>
-                                {m.quantization && (
-                                  <small>{m.quantization}</small>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                          {p.running?.map((r) => (
-                            <div className="footnote" key={r.name}>
-                              {r.name} ·{" "}
-                              {r.size_vram
-                                ? `${(r.size_vram / 1024 ** 3).toFixed(1)} GiB model memory on GPU`
-                                : "No GPU memory reported"}{" "}
-                              · {r.context_length || "Unknown"} context tokens
-                            </div>
-                          ))}
-                        </article>
-                      ))}
-                      <article className="runtime-card">
-                        <div className="runtime-heading">
-                          <span className="runtime-icon purple">
-                            <Layers3 size={23} />
-                          </span>
-                          <span className="pill">
-                            {runtime?.retrieval || "Unknown"}
-                          </span>
-                        </div>
-                        <h2>Retrieval engine</h2>
-                        <p>
-                          {runtime?.embedding_model
-                            ? `Embedding model: ${runtime.embedding_model}. Reindex existing documents to add semantic retrieval.`
-                            : "Keyword retrieval works without an embedding model. Configure EMBED_MODEL locally for hybrid search."}
-                        </p>
-                        <div className="runtime-facts">
-                          <span>Workspace isolation</span>
-                          <strong>Per-workspace retrieval scope</strong>
-                          <span>Archived documents</span>
-                          <strong>Excluded from retrieval</strong>
-                          <span>Automatic fallback</span>
-                          <strong>Lexical only, with a warning</strong>
-                        </div>
-                      </article>
-                    </div>
-                    {!api.DEMO && runtime?.system && (
-                      <div className="system-stats">
-                        <div>
-                          <span>HOST CPU</span>
-                          <strong>{runtime.system.cpu_percent}%</strong>
-                        </div>
-                        <div>
-                          <span>HOST MEMORY</span>
-                          <strong>{runtime.system.memory_percent}%</strong>
-                        </div>
-                        <p>{runtime.system.scope}</p>
-                      </div>
-                    )}
-                    <div className="setup-card">
-                      <div>
-                        <div className="eyebrow accent">
-                          TAKE IT TO YOUR MACHINE
-                        </div>
-                        <h2>
-                          Your documents.
-                          <br />
-                          Your model. Your workspace.
-                        </h2>
-                        <p>
-                          Start the app with Docker, connect an installed Ollama
-                          model, and load the sample investigation. The app does
-                          not download model weights automatically.
-                        </p>
-                        <a
-                          className="text-link"
-                          href="https://github.com/Cramessar/local-gpt"
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Source & setup guide
-                        </a>
-                      </div>
-                      <div className="terminal">
-                        <div>
-                          <span />
-                          <span />
-                          <span />
-                          <strong>LOCAL SETUP</strong>
-                        </div>
-                        <pre>
-                          <code>
-                            git clone https://github.com/Cramessar/local-gpt.git
-                            {"\n"}cd local-gpt{"\n"}docker compose up --build
-                            {"\n"}
-                            {"\n"}# Open http://localhost:5173
-                          </code>
-                        </pre>
-                        <p>
-                          Ollama on the host: port 11434
-                          <br />
-                          Compatible providers: server configuration
-                        </p>
-                      </div>
-                    </div>
-                    <div className="boundary-note">
-                      <ShieldCheck size={18} />
                       <p>
-                        <strong>
-                          Designed for a single-user local deployment.
-                        </strong>{" "}
-                        Workspace separation is a retrieval boundary, not
-                        multi-user authorization. Use authentication, access
-                        controls, and an egress policy before a shared
-                        deployment. Model endpoints are configured on the
-                        server; no provider switches happen automatically.
+                        Claude, OpenAI, or a model on your own machine. You
+                        choose, agent by agent.
                       </p>
+                      <button
+                        className="st-text-button"
+                        onClick={() => navigate("connections")}
+                      >
+                        Meet your connections
+                        <ArrowUpRight size={14} />
+                      </button>
                     </div>
-                  </section>
+                  </div>
+                </div>
+              </>
+            ) : page === "agents" ? (
+              <>
+                <div className="st-page-heading">
+                  <div>
+                    <span className="st-eyebrow">YOUR LITTLE TEAM</span>
+                    <h1>{workspace ? heading : "My agents"}</h1>
+                    <p>A job, a workspace, and just the tools it needs.</p>
+                  </div>
+                  <button
+                    className="st-primary"
+                    onClick={() => setWizard({ recipe: "briefing" })}
+                  >
+                    <Plus size={17} />
+                    Create an agent
+                  </button>
+                </div>
+                <div className="st-filterbar">
+                  <label className="st-search">
+                    <Search size={17} />
+                    <input
+                      placeholder="Find an agent…"
+                      aria-label="Search agents"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </label>
+                  <span>{agents.length} agents</span>
+                </div>
+                <div className="st-agent-grid three">
+                  {agents.map(agentCard)}
+                </div>
+                {!agents.length && (
+                  <Empty
+                    title="A little room to grow"
+                    detail="Create an agent for this workspace, or try a different search."
+                  />
                 )}
               </>
+            ) : page === "workspaces" ? (
+              <>
+                <div className="st-page-heading">
+                  <div>
+                    <span className="st-eyebrow">
+                      A HOME FOR EACH KIND OF WORK
+                    </span>
+                    <h1>Workspaces</h1>
+                    <p>
+                      Keep personal files, business orders, and research in
+                      their own spaces.
+                    </p>
+                  </div>
+                  <button
+                    className="st-primary"
+                    onClick={() => setWorkspaceModal(true)}
+                  >
+                    <Plus size={17} />
+                    New workspace
+                  </button>
+                </div>
+                <div className="st-workspaces-grid">
+                  {data.workspaces.map((space, i) => (
+                    <button
+                      key={space.id}
+                      className="st-workspace-card"
+                      onClick={() => navigate("agents", space.id)}
+                    >
+                      <span
+                        className={`st-recipe-icon ${i % 2 ? "violet" : "mint"}`}
+                      >
+                        <FolderOpen size={27} />
+                      </span>
+                      <ArrowUpRight size={19} />
+                      <h2>{space.name}</h2>
+                      <p>
+                        {space.description ||
+                          "Agents and their outputs, together."}
+                      </p>
+                      <div>
+                        <span>
+                          {
+                            data.agents.filter(
+                              (a) => a.workspace_id === space.id,
+                            ).length
+                          }{" "}
+                          agents
+                        </span>
+                        <span>
+                          {
+                            data.runs.filter((r) => r.workspace_id === space.id)
+                              .length
+                          }{" "}
+                          runs
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <div className="st-note">
+                  <FolderOpen size={19} />
+                  <p>
+                    A workspace organizes agents and reports. Each agent can
+                    access only its selected mounted folder. Workspaces are
+                    organizational boundaries, not separate user accounts.
+                  </p>
+                </div>
+              </>
+            ) : page === "activity" ? (
+              <>
+                <div className="st-page-heading">
+                  <div>
+                    <span className="st-eyebrow">
+                      THE WORK, WITH THE RECEIPTS
+                    </span>
+                    <h1>Run history</h1>
+                    <p>
+                      See what ran, what it read, and what needs your attention.
+                    </p>
+                  </div>
+                  <span className="st-outline-pill">
+                    {review.length} awaiting review
+                  </span>
+                </div>
+                <div className="st-filterbar">
+                  <label className="st-search">
+                    <Search size={17} />
+                    <input
+                      aria-label="Search run history"
+                      placeholder="Find an agent’s work…"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </label>
+                  <span>Latest {runs.length} runs</span>
+                </div>
+                <section className="st-panel st-history">
+                  {runs.length ? (
+                    runRows(runs)
+                  ) : (
+                    <Empty
+                      title="Your first run starts the story"
+                      detail="Run an agent to save its steps, sources and report here."
+                    />
+                  )}
+                </section>
+              </>
+            ) : (
+              <>
+                <div className="st-page-heading">
+                  <div>
+                    <span className="st-eyebrow">
+                      GIVE YOUR AGENTS THE RIGHT TOOLS
+                    </span>
+                    <h1>Connections & models</h1>
+                    <p>
+                      Your folders. Your providers. A different setup for every
+                      agent.
+                    </p>
+                  </div>
+                  <button
+                    className="st-secondary"
+                    onClick={() => setSetup(true)}
+                  >
+                    <HardDrive size={16} />
+                    Local setup
+                  </button>
+                </div>
+                {api.DEMO && (
+                  <div className="st-note">
+                    <ShieldCheck size={19} />
+                    <p>
+                      These are sample connections. Configure real folder mounts
+                      and API keys in your local app. This preview never
+                      collects credentials or accesses your computer.
+                    </p>
+                  </div>
+                )}
+                <div className="st-section-heading">
+                  <h2>Folders & destinations</h2>
+                  <button
+                    className="st-secondary"
+                    onClick={() => setConnectionModal(true)}
+                  >
+                    <Plus size={15} />
+                    Connect a folder
+                  </button>
+                </div>
+                <div className="st-connections-grid">
+                  {data.connections.map((c) => (
+                    <section key={c.id} className="st-connection-card">
+                      <span
+                        className={`st-recipe-icon small ${c.kind === "archive" ? "mint" : "blue"}`}
+                      >
+                        {c.kind === "archive" ? (
+                          <HardDrive size={20} />
+                        ) : (
+                          <FolderOpen size={20} />
+                        )}
+                      </span>
+                      <div>
+                        <h3>{c.name}</h3>
+                        <p>{c.folder || "Root folder"}</p>
+                        <small>
+                          {c.kind === "archive"
+                            ? "Output · writable archive"
+                            : "Input · read only"}
+                        </small>
+                      </div>
+                      <button
+                        className="st-icon"
+                        aria-label={`Remove ${c.name}`}
+                        disabled={busy}
+                        onClick={() =>
+                          act(() => api.remove("connections", c.id))
+                        }
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                      <button
+                        className="st-text-button"
+                        disabled={busy}
+                        onClick={() =>
+                          act(async () => {
+                            const result = await api.testConnection(
+                              "connections",
+                              c.id,
+                            );
+                            setNotice(result.note);
+                          })
+                        }
+                      >
+                        Test connection
+                        <ArrowUpRight size={14} />
+                      </button>
+                    </section>
+                  ))}
+                </div>
+                <div className="st-section-heading st-spaced">
+                  <h2>Model profiles</h2>
+                  <button
+                    className="st-secondary"
+                    onClick={() => setProfileModal("new")}
+                  >
+                    <Plus size={15} />
+                    Add a model
+                  </button>
+                </div>
+                <div className="st-profile-grid">
+                  {data.profiles.map((p) => (
+                    <section
+                      key={p.id}
+                      className={`st-profile-card ${p.provider}`}
+                    >
+                      <div className="st-profile-logo">
+                        {p.provider === "anthropic" ? (
+                          <Sparkles size={24} />
+                        ) : p.provider === "ollama" ? (
+                          <HardDrive size={24} />
+                        ) : (
+                          <Activity size={24} />
+                        )}
+                        <span>{providerName[p.provider]}</span>
+                        <span className="st-outline-pill">
+                          {p.provider === "ollama" ? "Local" : "Cloud"}
+                        </span>
+                      </div>
+                      <h3>{p.name}</h3>
+                      <p>{p.model}</p>
+                      <small>
+                        {api.DEMO
+                          ? "Example profile · no API key stored"
+                          : p.provider === "ollama"
+                            ? "Uses your server’s Ollama connection"
+                            : p.has_key
+                              ? "API key encrypted on the server"
+                              : "API key required"}
+                      </small>
+                      <div className="st-actions">
+                        <button
+                          className="st-secondary"
+                          onClick={() => setProfileModal(p)}
+                        >
+                          <Pencil size={14} />
+                          Configure
+                        </button>
+                        <button
+                          className="st-text-button"
+                          disabled={busy}
+                          onClick={() =>
+                            act(async () => {
+                              const result = await api.testConnection(
+                                "profiles",
+                                p.id,
+                              );
+                              setNotice(
+                                result.note +
+                                  (result.selected_visible === false
+                                    ? " The configured model was not in the returned catalog."
+                                    : ""),
+                              );
+                            })
+                          }
+                        >
+                          Test
+                          <ArrowUpRight size={14} />
+                        </button>
+                        <button
+                          className="st-icon"
+                          aria-label={`Remove ${p.name}`}
+                          disabled={busy}
+                          onClick={() =>
+                            act(() => api.remove("profiles", p.id))
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </section>
+                  ))}
+                </div>
+                <div className="st-note">
+                  <ShieldCheck size={19} />
+                  <p>
+                    Each agent uses the model you select. There is no silent
+                    switch to another provider. Folder Keeper and structured
+                    order calculations do not need an AI model.
+                  </p>
+                </div>
+              </>
             )}
+            <footer className="st-footer">
+              <span>
+                <Mark />
+                Helpful by design. Yours by default.
+              </span>
+              <span>
+                {api.DEMO
+                  ? "Interactive preview · sample data · browser storage"
+                  : "Automation Station · local server"}
+              </span>
+            </footer>
           </main>
-          <footer className="main-footer">
-            <span>
-              LOCALGPT <span className="muted">/</span> EVIDENCE WORKSPACE
-            </span>
-            <span>Findings you can follow back to the source.</span>
-          </footer>
         </div>
       </div>
-      {newSpace && (
-        <div className="modal-backdrop" onClick={() => setNewSpace(false)}>
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="workspace-title"
-            className="modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              className="modal-close icon-button"
-              aria-label="Close workspace dialog"
-              onClick={() => setNewSpace(false)}
-            >
-              <X size={20} />
-            </button>
-            <FolderPlus className="accent" size={28} />
-            <h2 id="workspace-title">A space for your next question.</h2>
-            <p>Keep a project’s documents and investigations together.</p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                action(async () => {
-                  const created = await api.createWorkspace(spaceName.trim());
-                  setSpaces(await api.workspaces());
-                  setWorkspace(created.id);
-                  setNewSpace(false);
-                  setSpaceName("");
-                  setView("knowledge");
-                });
-              }}
-            >
-              <label htmlFor="workspace-name">Workspace name</label>
-              <input
-                id="workspace-name"
-                autoFocus
-                maxLength={80}
-                value={spaceName}
-                onChange={(e) => setSpaceName(e.target.value)}
-                placeholder="e.g. Platform operations"
-              />
-              <button
-                className="primary"
-                disabled={working || !spaceName.trim()}
-              >
-                Create workspace
-              </button>
-            </form>
-          </section>
-        </div>
+      {wizard && data && (
+        <AgentWizard
+          data={data}
+          recipe={wizard.recipe}
+          agent={wizard.agent}
+          initialWorkspace={workspace}
+          onClose={() => setWizard(null)}
+          onSaved={async (value) => {
+            await refresh();
+            setWizard(null);
+            setSelected(value.id);
+            setRunId(null);
+            setPage("agents");
+          }}
+        />
       )}
-      {detail && (
-        <div className="modal-backdrop" onClick={() => setDetail(null)}>
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="document-title"
-            className="modal document-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              className="modal-close icon-button"
-              aria-label="Close document"
-              onClick={() => setDetail(null)}
-            >
-              <X size={20} />
-            </button>
-            <div className="eyebrow accent">INDEXED SOURCE TEXT</div>
-            <h2 id="document-title">{detail.title}</h2>
-            <p>
-              {detail.filename} ·{" "}
-              {detail.status === "current" ? "Current" : "Archived"} ·{" "}
-              {detail.passages?.length} passages
-            </p>
-            <div className="document-passages">
-              {detail.passages?.map((p, i) => (
-                <div key={p.id}>
-                  <span className="eyebrow">
-                    PASSAGE {i + 1}
-                    {p.page ? ` · PAGE ${p.page}` : ""}
-                  </span>
-                  <pre>{p.text}</pre>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
+      {workspaceModal && (
+        <NameDialog
+          title="Create a workspace"
+          label="Workspace name"
+          placeholder="e.g. Customer orders"
+          detail="A place for related agents and their reports. You’ll choose the actual folders when you set up an agent."
+          onClose={() => setWorkspaceModal(false)}
+          save={async (name) => {
+            await api.createWorkspace(name);
+            await refresh();
+            setWorkspaceModal(false);
+          }}
+        />
       )}
-      {confirmDelete && (
-        <div className="modal-backdrop">
-          <section
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="delete-title"
-            className="modal"
-          >
-            <h2 id="delete-title">Delete this source?</h2>
-            <p>
-              <strong>{confirmDelete.title}</strong> and its searchable passages
-              will be removed. Saved investigations keep their evidence
-              snapshots.
-            </p>
-            <div className="button-row">
-              <button
-                autoFocus
-                className="secondary"
-                onClick={() => setConfirmDelete(null)}
-              >
-                Keep document
-              </button>
-              <button
-                className="danger-button"
-                disabled={working}
-                onClick={() =>
-                  action(async () => {
-                    await api.removeDocument(workspace, confirmDelete.id);
-                    await refresh();
-                    setSelected((ids) =>
-                      ids.filter((id) => id !== confirmDelete.id),
-                    );
-                    setConfirmDelete(null);
-                  })
-                }
-              >
-                Delete source
-              </button>
-            </div>
-          </section>
-        </div>
+      {connectionModal && data && (
+        <ConnectionDialog
+          data={data}
+          onClose={() => setConnectionModal(false)}
+          onSaved={async () => {
+            await refresh();
+            setConnectionModal(false);
+          }}
+        />
       )}
+      {profileModal && (
+        <ProfileDialog
+          profile={profileModal === "new" ? undefined : profileModal}
+          onClose={() => setProfileModal(null)}
+          onSaved={async () => {
+            await refresh();
+            setProfileModal(null);
+          }}
+        />
+      )}
+      {setup && <SetupDialog onClose={() => setSetup(false)} />}
     </>
   );
 }

@@ -9,8 +9,10 @@ export default async function handler(
   res: NextApiResponse,
 ) {
   const path = Array.isArray(req.query.path) ? req.query.path.join("/") : "";
+  const hub =
+    /^v1\/hub\/(state|connections(?:\/[a-zA-Z0-9_-]+(?:\/test)?)?|profiles(?:\/[a-zA-Z0-9_-]+(?:\/test)?)?|agents(?:\/[a-zA-Z0-9_-]+(?:\/runs)?)?|runs\/[a-zA-Z0-9_-]+(?:\/(review|approve|document))?)$/;
   if (
-    !allowed.test(path) ||
+    !(allowed.test(path) || hub.test(path)) ||
     !["GET", "POST", "DELETE", "PATCH"].includes(req.method || "")
   ) {
     res.status(404).json({ error: "Endpoint not found." });

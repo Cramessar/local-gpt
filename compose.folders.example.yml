@@ -1,0 +1,21 @@
+# Copy to compose.folders.yml and replace host source paths with existing folders.
+# Start: docker compose -f docker-compose.yml -f compose.folders.yml up -d
+# Keep OneDrive files downloaded locally. Never point output inside the input tree.
+# Create .station-root in each host root with the exact marker text shown below.
+services:
+  toolserver:
+    environment:
+      STATION_ROOTS: >-
+        {"synced":{"name":"Synced files","path":"/mnt/input","writable":false,"marker":"station-input"},"nas":{"name":"NAS archive","path":"/mnt/archive","writable":true,"marker":"station-nas"}}
+    volumes:
+      - type: bind
+        source: C:/Users/YOUR_NAME/OneDrive/Station
+        target: /mnt/input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: D:/MountedNAS/AutomationStation
+        target: /mnt/archive
+        bind:
+          create_host_path: false

@@ -170,3 +170,33 @@ test("proxy permits a saved conversation thread but rejects nested arbitrary pat
     globalThis.fetch = previous;
   }
 });
+
+test("hub proxy exposes only bounded setup, run, review and download routes", async () => {
+  const previous = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ ok: true });
+    for (const path of [
+      "v1/hub/state",
+      "v1/hub/profiles/p/test",
+      "v1/hub/agents/a/runs",
+      "v1/hub/runs/r/review",
+      "v1/hub/runs/r/document",
+    ]) {
+      const res = new ResponseMock();
+      await handler(request(path), res);
+      assert.equal(res.statusCode, 200, path);
+    }
+    for (const path of [
+      "v1/hub/shell",
+      "v1/hub/files/etc/passwd",
+      "v1/hub/profiles/p/secret",
+      "v1/hub/runs/r/document/extra",
+    ]) {
+      const res = new ResponseMock();
+      await handler(request(path), res);
+      assert.equal(res.statusCode, 404, path);
+    }
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

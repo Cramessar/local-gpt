@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from providers import ProviderError, Providers
 from pydantic import BaseModel, ConfigDict, Field
 from store import Store, now
+from station import Station, router as station_router
 
 
 class BodyLimit:
@@ -135,7 +136,12 @@ def create_app(store=None, providers=None):
         / "workspace.sqlite3"
     )
     providers = providers or Providers()
-    app = FastAPI(title="LocalGPT Evidence API", version="2.0.0")
+    station = Station(store)
+    app = FastAPI(
+        title="Automation Station API", version="3.0.0", lifespan=station.lifespan
+    )
+    app.state.station = station
+    app.include_router(station_router(station))
     app.state.store = store
     app.state.providers = providers
     app.add_middleware(BodyLimit)
@@ -181,8 +187,12 @@ def create_app(store=None, providers=None):
     def health():
         return {
             "ok": True,
-            "service": "LocalGPT",
-            "version": "2.0.0",
+            "service": "Automation Station",
+            "version": "3.0.0",
+            "worker": "running"
+            if getattr(app.state, "station_worker", None)
+            and not app.state.station_worker.done()
+            else "disabled or not started",
             "inference": "Check /v1/runtime for provider readiness.",
         }
 
